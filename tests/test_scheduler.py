@@ -3,11 +3,10 @@ import random
 import numpy as np
 import pandas as pd
 import pytest
+from conftest import NOW, make_forecast
 
 from camltc import CarbonScheduler as PublicScheduler
 from camltc.scheduler import CarbonScheduler, recommend_window, slots_for_duration
-
-from conftest import NOW, make_forecast
 
 SLOT = pd.Timedelta(minutes=30)
 

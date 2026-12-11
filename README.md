@@ -23,9 +23,9 @@ The system integrates:
 
 - 🔮 **Carbon forecasting** with uncertainty-aware confidence weighting
 - 🧠 **Heuristic optimisation** with multi-window holistic scoring
-- 🤖 **Risk-aware reinforcement learning** — Q-learning MDP trained on 8,000 episodes of real UK grid data
+- 🤖 **Risk-aware reinforcement learning** — a Q-learning agent (8,000 episodes) that searches the day's forecast curve; it is a research strategy, not a model trained on unseen days
 
-to shift compute workloads into low-emission periods, achieving **28–34% CO₂ reduction under realistic conditions** and **>50% under optimal conditions** — without changing a single line of model code.
+to shift compute workloads into low-emission periods: **28–34% less CO₂ than running immediately** in the paper's experiments on real UK grid data, without changing a single line of model code. Savings are always measured against running now; the live app computes them from the current forecast.
 
 ---
 
@@ -46,14 +46,13 @@ Modern machine learning workloads are executed without any environmental awarene
 
 ## 📊 Validated Results
 
-Tested on real UK National Grid data. Emissions measured with **CodeCarbon**.
+Offline experiments from the paper on real UK National Grid data, measured with **CodeCarbon** against running immediately. The signal is NESO average (not marginal) intensity. These figures will be replaced by multi-month backtests on unseen days.
 
 | Strategy | Carbon Reduction | Conditions |
 |---|---|---|
 | Baseline (immediate execution) | 0% | — |
 | Heuristic Scheduler | ~28% | Realistic UK grid |
 | **RL Scheduler (CAML-TC)** | **28–34%** | Realistic UK grid |
-| **RL Scheduler (CAML-TC)** | **>50%** | Optimal low-variability |
 
 > RL outperforms heuristics under **high grid variability** — the conditions where static rules fail and adaptive learning matters most.
 
@@ -109,7 +108,7 @@ CarbonScheduler(duration_minutes=30, urgency="high").recommend()
 ```
 ┌──────────────────────────────────────┐
 │   UK National Grid Carbon API        │
-│   Real-time + 24h Forecast           │
+│   Real-time + 48h Forecast           │
 └──────────────────┬───────────────────┘
                    ↓
 ┌──────────────────────────────────────┐
@@ -146,9 +145,9 @@ CarbonScheduler(duration_minutes=30, urgency="high").recommend()
 ## ✨ Key Features
 
 - 📡 Real-time UK carbon intensity integration via National Grid API
-- 🔮 24-hour carbon forecasting with uncertainty modelling
+- 🔮 48-hour average carbon intensity forecast (NESO), national, 14 regions or postcode
 - 🧠 Heuristic + RL scheduling engine — automatically selects best strategy
-- 🤖 Risk-aware RL agent trained on 8,000 episodes of real UK grid data
+- 🤖 Risk-aware Q-learning agent (research strategy; searches the current forecast)
 - 🧪 ML workload simulation with CodeCarbon emissions tracking
 - 📊 Interactive multi-page Streamlit dashboard
 - 📈 Carbon peak/low detection and optimal window identification
@@ -157,34 +156,27 @@ CarbonScheduler(duration_minutes=30, urgency="high").recommend()
 
 ---
 
-## 🧪 System Modules
+## 🗂️ Repository layout
 
-### 📈 `core/carbon_api.py` — Carbon Intelligence Layer
-- Real-time and forecast carbon intensity from UK National Grid
-- Exponential confidence weighting on future predictions
-- Peak/low detection and optimal window identification
+```text
+camltc/            pip package: NESO provider + cache, scheduler, RL agent, hardware profiles
+api/               FastAPI service (/health, /grid, /plan) + SQLAlchemy models and Alembic migrations
+web/               Next.js app (TypeScript, Tailwind, shadcn/ui, ECharts)
+jobs/              scheduled scripts: forecast logger + grid snapshot
+legacy_streamlit/  the original Streamlit demo, kept live until the web app matches it
+tests/             pytest for camltc/ and api/
+```
 
-### ⚙️ `core/scheduler.py` — Heuristic Scheduling Engine
-- Holistic window scoring (carbon intensity + uncertainty + delay penalty)
-- Urgency-parameterised delay penalty coefficient
-- Strong interpretable baseline that RL must genuinely beat
+Local development:
 
-### 🤖 `core/rl_agent.py` — Reinforcement Learning Agent
-- Q-learning with ε-greedy exploration and linear epsilon decay
-- State: `(μₜ, σₜ, dₜ)` — mean CI, uncertainty proxy, accumulated delay
-- Multi-objective reward: carbon + uncertainty + delay + deadline violation
-- 8,000 training episodes · 4-phase iterative development
-
-### 🧪 `core/simulator.py` — Emissions Measurement
-- Synthetic ML workload generation
-- CodeCarbon-based emissions tracking per strategy
-- Reproducible experimental pipeline
-
-### 📊 `demo/` — Interactive Dashboard
-- `app.py` — multi-page Streamlit application
-- `pages/forecast.py` — 24h carbon intensity explorer
-- `pages/simulation.py` — strategy comparison lab
-- `pages/overview.py` — KPI and results summary
+```bash
+pip install -e ".[dev,api]"
+cp .env.example .env              # DATABASE_URL = your Neon dev branch
+alembic -c api/alembic.ini upgrade head
+uvicorn api.main:app --reload     # http://localhost:8000/docs
+python -m jobs.forecast_logger    # log one forecast + write web/public/snapshot.json
+cd web && npm install && npm run dev
+```
 
 ---
 

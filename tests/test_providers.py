@@ -1,16 +1,13 @@
-import json
 import subprocess
 import sys
 
 import pandas as pd
 import pytest
 import requests
+from conftest import NOW
 
 from camltc.carbon_api import CarbonAPI
-from camltc.providers import NESOProvider, PostcodeNotFound, drop_past_slots, load_snapshot
-from camltc.providers import neso
-
-from conftest import NOW
+from camltc.providers import NESOProvider, PostcodeNotFound, drop_past_slots, load_snapshot, neso
 
 
 def _national_payload(start, n=96, value=150):

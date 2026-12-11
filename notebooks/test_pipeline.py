@@ -5,7 +5,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from camltc.carbon_api import CarbonAPI
 from camltc.scheduler import CarbonScheduler
-from core.simulator import MLTrainingSimulator
+from legacy_streamlit.core.simulator import MLTrainingSimulator
 
 api = CarbonAPI()
 df = api.get_24h_forecast()

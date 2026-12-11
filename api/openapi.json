@@ -1,0 +1,739 @@
+{
+  "components": {
+    "schemas": {
+      "CleanWindow": {
+        "properties": {
+          "avg_intensity": {
+            "title": "Avg Intensity",
+            "type": "number"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "hours": {
+            "title": "Hours",
+            "type": "number"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hours",
+          "start",
+          "end",
+          "avg_intensity"
+        ],
+        "title": "CleanWindow",
+        "type": "object"
+      },
+      "CurrentIntensity": {
+        "properties": {
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "intensity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intensity"
+          },
+          "kind": {
+            "enum": [
+              "actual",
+              "forecast"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "intensity",
+          "kind"
+        ],
+        "title": "CurrentIntensity",
+        "type": "object"
+      },
+      "ForecastMeta": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "horizon_end": {
+            "title": "Horizon End",
+            "type": "string"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "signal": {
+            "title": "Signal",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "live",
+                  "cached"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "required": [
+          "region",
+          "source",
+          "detail",
+          "signal",
+          "horizon_end"
+        ],
+        "title": "ForecastMeta",
+        "type": "object"
+      },
+      "GridResponse": {
+        "description": "Also the shape of web/public/snapshot.json.",
+        "properties": {
+          "cleanest": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/CleanWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Cleanest",
+            "type": "object"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrentIntensity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "fetched_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetched At"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "generation_mix": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Mix"
+          },
+          "region": {
+            "title": "Region",
+            "type": "string"
+          },
+          "signal": {
+            "title": "Signal",
+            "type": "string"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/Slot"
+            },
+            "title": "Slots",
+            "type": "array"
+          },
+          "source": {
+            "enum": [
+              "live",
+              "cached"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "region",
+          "signal",
+          "source",
+          "generated_at",
+          "unit",
+          "cleanest",
+          "slots"
+        ],
+        "title": "GridResponse",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "Health": {
+        "properties": {
+          "database": {
+            "enum": [
+              "ok",
+              "unavailable",
+              "not_configured"
+            ],
+            "title": "Database",
+            "type": "string"
+          },
+          "status": {
+            "const": "ok",
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "version",
+          "database"
+        ],
+        "title": "Health",
+        "type": "object"
+      },
+      "PlanRequest": {
+        "properties": {
+          "compute_hours": {
+            "description": "Total run time in hours",
+            "exclusiveMinimum": 0.0,
+            "maximum": 48.0,
+            "title": "Compute Hours",
+            "type": "number"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Job must finish by this time (UTC if no offset)",
+            "title": "Deadline"
+          },
+          "gpu_count": {
+            "default": 1,
+            "maximum": 1024.0,
+            "minimum": 1.0,
+            "title": "Gpu Count",
+            "type": "integer"
+          },
+          "hardware": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Key from the hardware library, e.g. 'a100'. Ignored if power_kw is set",
+            "title": "Hardware"
+          },
+          "host_kw": {
+            "default": 0.0,
+            "description": "Extra host power on top of the GPUs",
+            "minimum": 0.0,
+            "title": "Host Kw",
+            "type": "number"
+          },
+          "postcode": {
+            "anyOf": [
+              {
+                "maxLength": 8,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Outward postcode, e.g. SW1",
+            "title": "Postcode"
+          },
+          "power_kw": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Total job power, overrides hardware",
+            "title": "Power Kw"
+          },
+          "region_id": {
+            "anyOf": [
+              {
+                "maximum": 14.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "NESO DNO region 1-14",
+            "title": "Region Id"
+          },
+          "urgency": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Urgency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "compute_hours"
+        ],
+        "title": "PlanRequest",
+        "type": "object"
+      },
+      "PlanResponse": {
+        "properties": {
+          "best": {
+            "$ref": "#/components/schemas/PlanWindow"
+          },
+          "compute_hours": {
+            "title": "Compute Hours",
+            "type": "number"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "energy_basis": {
+            "title": "Energy Basis",
+            "type": "string"
+          },
+          "forecast": {
+            "$ref": "#/components/schemas/ForecastMeta"
+          },
+          "mode": {
+            "const": "single_window",
+            "title": "Mode",
+            "type": "string"
+          },
+          "power_kw": {
+            "title": "Power Kw",
+            "type": "number"
+          },
+          "run_now": {
+            "$ref": "#/components/schemas/PlanWindow"
+          },
+          "savings_vs_run_now": {
+            "$ref": "#/components/schemas/Savings"
+          },
+          "strategy": {
+            "title": "Strategy",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "strategy",
+          "best",
+          "run_now",
+          "savings_vs_run_now",
+          "power_kw",
+          "compute_hours",
+          "deadline",
+          "energy_basis",
+          "forecast"
+        ],
+        "title": "PlanResponse",
+        "type": "object"
+      },
+      "PlanWindow": {
+        "properties": {
+          "avg_intensity": {
+            "title": "Avg Intensity",
+            "type": "number"
+          },
+          "delay_hours": {
+            "title": "Delay Hours",
+            "type": "number"
+          },
+          "emissions_g": {
+            "title": "Emissions G",
+            "type": "number"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "energy_kwh": {
+            "title": "Energy Kwh",
+            "type": "number"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "avg_intensity",
+          "energy_kwh",
+          "emissions_g",
+          "delay_hours"
+        ],
+        "title": "PlanWindow",
+        "type": "object"
+      },
+      "Savings": {
+        "properties": {
+          "emissions_g": {
+            "title": "Emissions G",
+            "type": "number"
+          },
+          "pct": {
+            "title": "Pct",
+            "type": "number"
+          }
+        },
+        "required": [
+          "emissions_g",
+          "pct"
+        ],
+        "title": "Savings",
+        "type": "object"
+      },
+      "Slot": {
+        "properties": {
+          "actual": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual"
+          },
+          "forecast": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forecast"
+          },
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "index": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "title": "Slot",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Carbon-aware planning for ML compute. Signal: average carbon intensity (NESO), not marginal.",
+    "title": "CAML-TC API",
+    "version": "0.1.8"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/grid": {
+      "get": {
+        "description": "48h average carbon intensity (NESO) for GB, a region or a postcode.\n\n`source` is \"live\" or \"cached\"; the cleanest 1/4/8/12h blocks are within the next 24h.\nThe generation mix is national and only included for the national view.",
+        "operationId": "grid_grid_get",
+        "parameters": [
+          {
+            "description": "NESO DNO region 1-14",
+            "in": "query",
+            "name": "region_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 14,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "NESO DNO region 1-14",
+              "title": "Region Id"
+            }
+          },
+          {
+            "description": "Outward postcode, e.g. SW1",
+            "in": "query",
+            "name": "postcode",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 8,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Outward postcode, e.g. SW1",
+              "title": "Postcode"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GridResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Grid",
+        "tags": [
+          "grid"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "description": "Liveness plus a database check. The API still serves /grid and /plan without a database.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health",
+        "tags": [
+          "meta"
+        ]
+      }
+    },
+    "/plan": {
+      "post": {
+        "description": "Best single window that finishes by the deadline, with savings vs running now.\n\nEnergy is an estimate from nominal board power; the response says so in `energy_basis`.",
+        "operationId": "plan_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Plan",
+        "tags": [
+          "plan"
+        ]
+      }
+    }
+  }
+}

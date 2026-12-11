@@ -1,0 +1,45 @@
+/**
+ * Typed client for the FastAPI backend. Types are generated from FastAPI's OpenAPI schema:
+ *   python -m api.export_openapi && npm run gen:api
+ */
+import type { components } from "./api-types";
+
+export type GridResponse = components["schemas"]["GridResponse"];
+export type Slot = components["schemas"]["Slot"];
+export type CleanWindow = components["schemas"]["CleanWindow"];
+export type PlanRequest = components["schemas"]["PlanRequest"];
+export type PlanResponse = components["schemas"]["PlanResponse"];
+export type Health = components["schemas"]["Health"];
+
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public detail: unknown,
+  ) {
+    super(typeof detail === "string" ? detail : `API error ${status}`);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_URL}${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...init?.headers },
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(res.status, body?.detail ?? body);
+  return body as T;
+}
+
+export const api = {
+  health: () => request<Health>("/health"),
+  grid: (params: { region_id?: number; postcode?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (params.region_id) q.set("region_id", String(params.region_id));
+    if (params.postcode) q.set("postcode", params.postcode);
+    const qs = q.toString();
+    return request<GridResponse>(`/grid${qs ? `?${qs}` : ""}`);
+  },
+  plan: (body: PlanRequest) => request<PlanResponse>("/plan", { method: "POST", body: JSON.stringify(body) }),
+};

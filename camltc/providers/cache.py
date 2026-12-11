@@ -57,7 +57,7 @@ def load_snapshot(now: Optional[pd.Timestamp] = None, path: Path = SNAPSHOT_PATH
     from .neso import parse_national  # local import avoids a cycle
 
     now = _utc(now)
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         payload = json.load(f)
 
     df = parse_national(payload)

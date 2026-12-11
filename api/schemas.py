@@ -1,0 +1,111 @@
+"""Request/response models. These shape the OpenAPI schema the web client is generated from."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field, model_validator
+
+Source = Literal["live", "cached"]
+
+
+class Slot(BaseModel):
+    from_: str = Field(alias="from")
+    to: str
+    forecast: Optional[float] = None
+    actual: Optional[float] = None
+    index: Optional[str] = None
+
+    model_config = {"populate_by_name": True}
+
+
+class CurrentIntensity(BaseModel):
+    from_: str = Field(alias="from")
+    to: str
+    intensity: Optional[float]
+    kind: Literal["actual", "forecast"]
+
+    model_config = {"populate_by_name": True}
+
+
+class CleanWindow(BaseModel):
+    hours: float
+    start: str
+    end: str
+    avg_intensity: float
+
+
+class GridResponse(BaseModel):
+    """Also the shape of web/public/snapshot.json."""
+
+    region: str
+    signal: str
+    source: Source
+    detail: Optional[str] = None
+    fetched_at: Optional[str] = None
+    generated_at: str
+    unit: str
+    current: Optional[CurrentIntensity] = None
+    cleanest: dict[str, Optional[CleanWindow]]
+    generation_mix: Optional[dict[str, float]] = None
+    slots: list[Slot]
+
+
+class PlanRequest(BaseModel):
+    compute_hours: float = Field(gt=0, le=48, description="Total run time in hours")
+    hardware: Optional[str] = Field(
+        default=None, description="Key from the hardware library, e.g. 'a100'. Ignored if power_kw is set")
+    gpu_count: int = Field(default=1, ge=1, le=1024)
+    power_kw: Optional[float] = Field(default=None, gt=0, description="Total job power, overrides hardware")
+    host_kw: float = Field(default=0.0, ge=0, description="Extra host power on top of the GPUs")
+    deadline: Optional[datetime] = Field(default=None, description="Job must finish by this time (UTC if no offset)")
+    region_id: Optional[int] = Field(default=None, ge=1, le=14, description="NESO DNO region 1-14")
+    postcode: Optional[str] = Field(default=None, max_length=8, description="Outward postcode, e.g. SW1")
+    urgency: Literal["low", "medium", "high"] = "medium"
+
+    @model_validator(mode="after")
+    def _one_region(self) -> PlanRequest:
+        if self.region_id is not None and self.postcode:
+            raise ValueError("Give region_id or postcode, not both")
+        return self
+
+
+class PlanWindow(BaseModel):
+    start: str
+    end: str
+    avg_intensity: float
+    energy_kwh: float
+    emissions_g: float
+    delay_hours: float
+
+
+class Savings(BaseModel):
+    emissions_g: float
+    pct: float
+
+
+class ForecastMeta(BaseModel):
+    region: Optional[str]
+    source: Optional[Source]
+    detail: Optional[str]
+    signal: str
+    horizon_end: str
+
+
+class PlanResponse(BaseModel):
+    mode: Literal["single_window"]
+    strategy: str
+    best: PlanWindow
+    run_now: PlanWindow
+    savings_vs_run_now: Savings
+    power_kw: float
+    compute_hours: float
+    deadline: Optional[str]
+    energy_basis: str
+    forecast: ForecastMeta
+
+
+class Health(BaseModel):
+    status: Literal["ok"]
+    version: str
+    database: Literal["ok", "unavailable", "not_configured"]

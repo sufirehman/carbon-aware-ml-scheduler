@@ -1,0 +1,17 @@
+# Render Blueprint for the API (free web service, no Docker).
+# Set DATABASE_URL (Neon main branch) and CORS_ORIGINS (the Vercel URL) in the Render dashboard.
+services:
+  - type: web
+    name: caml-tc-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -e ".[api]"
+    startCommand: uvicorn api.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.4"
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

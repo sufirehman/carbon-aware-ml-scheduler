@@ -3,7 +3,7 @@ import os
 # Add the parent directory (Carbon-Aware-MLOps) to the system path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from core.simulator import MLTrainingSimulator
+from legacy_streamlit.core.simulator import MLTrainingSimulator
 
 sim = MLTrainingSimulator()
 

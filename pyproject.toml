@@ -33,7 +33,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "build", "twine"]
+api = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "sqlalchemy>=2.0",
+  "alembic>=1.13",
+  "psycopg[binary]>=3.1",
+  "python-dotenv>=1.0",
+]
+dev = ["pytest>=7.0", "httpx>=0.27", "ruff>=0.6", "build", "twine"]
 
 [project.urls]
 Homepage = "https://github.com/sufirehman/carbon-aware-ml-scheduler"
@@ -44,7 +52,7 @@ Documentation = "https://github.com/sufirehman/carbon-aware-ml-scheduler#readme"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["camltc*", "core*"]
+include = ["camltc*"]
 
 [tool.setuptools]
 include-package-data = true
@@ -55,3 +63,12 @@ include-package-data = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+extend-exclude = ["legacy_streamlit", "notebooks", "web", ".claude", "design-system"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["UP006", "UP007", "UP035", "UP045", "B008"]

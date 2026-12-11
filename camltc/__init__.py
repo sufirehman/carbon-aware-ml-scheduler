@@ -7,7 +7,8 @@ from typing import Literal, Optional
 import pandas as pd
 
 from .carbon_api import CarbonAPI
-from .scheduler import CarbonScheduler as UnderlingScheduler
+from .grid import cleanest_window, grid_summary
+from .planner import JobSpec, PlanError, plan_single_window
 from .scheduler import recommend_window, slots_for_duration
 
 # Default power for the grams estimate when no hardware is given (kW).
@@ -85,5 +86,8 @@ class CarbonScheduler:
         return saving_pct, saving_grams
 
 
-__all__ = ["CarbonScheduler", "ScheduleResult", "CarbonAPI", "recommend_window", "slots_for_duration"]
+__all__ = [
+    "CarbonAPI", "CarbonScheduler", "JobSpec", "PlanError", "ScheduleResult", "cleanest_window",
+    "grid_summary", "plan_single_window", "recommend_window", "slots_for_duration",
+]
 __version__ = "0.1.8"
