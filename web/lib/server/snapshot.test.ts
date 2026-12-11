@@ -1,0 +1,130 @@
+/**
+ * /api/snapshot data loader. The key guard: every Neon query must bypass Next's fetch cache.
+ * The driver speaks HTTP through fetch; without cache: "no-store", Next caches those responses
+ * (15 min by default, persisting across builds and deployments) underneath loadSnapshot's own
+ * 5-minute lifetime, and the page silently serves an old forecast. This happened once.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import bundled from "@/public/snapshot-fallback.json";
+
+const { cacheLife } = vi.hoisted(() => ({ cacheLife: vi.fn() }));
+vi.mock("server-only", () => ({}));
+vi.mock("next/cache", () => ({ cacheLife }));
+
+import { loadSnapshot } from "./snapshot";
+
+const NOW = new Date("2026-12-11T13:10:00Z");
+const FAKE_URL = "postgresql://user:pass@ep-test-000000.c-3.eu-west-2.aws.neon.tech/neondb?sslmode=require";
+
+/** A Neon HTTP response in the driver's wire format (array mode), as captured from a real query. */
+function neonResponse(fields: [string, number][], rows: (string | null)[][]) {
+  return new Response(
+    JSON.stringify({
+      fields: fields.map(([name, dataTypeID]) => ({ name, dataTypeID, format: "text" })),
+      rows,
+      command: "SELECT",
+      rowCount: rows.length,
+      rowAsArray: true,
+    }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}
+
+const TEXT = 25;
+const FLOAT8 = 701;
+
+function fakeNeon() {
+  return vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    const { query } = JSON.parse(String(init?.body)) as { query: string };
+    if (query.includes("FROM forecast_log")) {
+      const slots = [0, 1, 2, 3].map((i) => {
+        const from = new Date(Date.UTC(2026, 11, 11, 13, 0) + i * 1800_000);
+        return [from.toISOString().replace(".000", ""), new Date(from.getTime() + 1800_000).toISOString().replace(".000", "")];
+      });
+      return neonResponse(
+        [["slot_from", TEXT], ["slot_to", TEXT], ["forecast", FLOAT8], ["actual", FLOAT8], ["intensity_index", TEXT], ["fetched_at", TEXT]],
+        slots.map(([from, to], i) => [from, to, String(180 - i * 10), null, "high", "2026-12-11T13:05:00Z"]),
+      );
+    }
+    if (query.includes("FROM generation_mix")) {
+      return neonResponse([["fuel", TEXT], ["percent", FLOAT8]], [["wind", "40.5"], ["gas", "30"]]);
+    }
+    throw new Error(`unexpected query: ${query}`);
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  cacheLife.mockClear();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe("loadSnapshot from Neon", () => {
+  it("sends every Neon query with cache: no-store, so Next never caches query results", async () => {
+    const fetchMock = fakeNeon();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("DATABASE_URL", FAKE_URL);
+
+    await loadSnapshot();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2); // forecast + generation mix
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init?.cache, "a Neon query would be cached by Next's fetch cache").toBe("no-store");
+    }
+  });
+
+  it("returns the latest logged forecast and mix, cached for 5 minutes", async () => {
+    vi.stubGlobal("fetch", fakeNeon());
+    vi.stubEnv("DATABASE_URL", FAKE_URL);
+
+    const snap = await loadSnapshot();
+
+    expect(snap.source).toBe("live");
+    expect(snap.fetched_at).toBe("2026-12-11T13:05:00Z");
+    expect(snap.slots.map((s) => s.from)).toEqual([
+      "2026-12-11T13:00:00Z",
+      "2026-12-11T13:30:00Z",
+      "2026-12-11T14:00:00Z",
+      "2026-12-11T14:30:00Z",
+    ]);
+    expect(snap.current).toMatchObject({ intensity: 180, kind: "forecast" });
+    expect(snap.generation_mix).toEqual({ wind: 40.5, gas: 30 });
+    expect(cacheLife).toHaveBeenCalledWith(expect.objectContaining({ revalidate: 300 }));
+  });
+});
+
+describe("loadSnapshot fallback", () => {
+  it("serves the bundled snapshot with its real timestamps, labelled cached, when the database is down", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("fetch failed"))));
+    vi.stubEnv("DATABASE_URL", FAKE_URL);
+
+    const snap = await loadSnapshot();
+
+    expect(snap.source).toBe("cached");
+    expect(snap.fetched_at).toBe(bundled.fetched_at);
+    const original = new Set(bundled.slots.map((s) => `${s.from}|${s.to}`));
+    expect(snap.slots.length).toBeGreaterThan(0);
+    for (const s of snap.slots) expect(original.has(`${s.from}|${s.to}`), "slot was time-shifted").toBe(true);
+    expect(cacheLife).toHaveBeenCalledWith("seconds"); // retry the database soon
+  });
+
+  it("returns no slots once the bundled snapshot has expired (never shifts it to look current)", async () => {
+    vi.setSystemTime(new Date("2026-12-20T09:00:00Z"));
+    vi.stubEnv("DATABASE_URL", "");
+
+    const snap = await loadSnapshot();
+
+    expect(snap.source).toBe("cached");
+    expect(snap.slots).toEqual([]);
+    expect(snap.current).toBeNull();
+    expect(snap.fetched_at).toBe(bundled.fetched_at);
+  });
+});

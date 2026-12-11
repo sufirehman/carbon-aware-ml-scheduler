@@ -56,7 +56,9 @@ async function latestMix(sql: NeonQueryFunction<false, false>): Promise<Record<s
 
 /** Latest national fw48h forecast from forecast_log (written every 30 min by jobs/forecast_logger.py). */
 async function fromDatabase(url: string, now: number): Promise<GridResponse | null> {
-  const sql = neon(url);
+  // Keep Next's fetch cache out of it: the driver talks HTTP via fetch, and those responses would
+  // otherwise be cached (15 min by default, persisting across builds) under loadSnapshot's own lifetime.
+  const sql = neon(url, { fetchOptions: { cache: "no-store" } });
   const rows = (await sql.query(
     `SELECT ${UTC("slot_from")} AS slot_from, ${UTC("slot_to")} AS slot_to,
             forecast, actual, intensity_index, ${UTC("fetched_at")} AS fetched_at

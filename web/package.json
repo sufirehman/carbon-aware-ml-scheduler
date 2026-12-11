@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "gen:api": "openapi-typescript ../api/openapi.json -o lib/api-types.ts",
-    "typecheck": "next typegen && tsc --noEmit"
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",
@@ -30,6 +31,8 @@
     "@types/react-dom": "^19",
     "openapi-typescript": "^7.13.0",
     "tailwindcss": "4.3.3",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vite": "^6.4.6",
+    "vitest": "^3.2.7"
   }
 }

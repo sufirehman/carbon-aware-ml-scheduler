@@ -23,7 +23,7 @@ jobs:
         run: pytest -q
 
   web:
-    name: Web (tsc + next build)
+    name: Web (tsc + vitest + next build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -41,5 +41,7 @@ jobs:
         run: npm run gen:api && git diff --exit-code lib/api-types.ts
       - name: Type-check
         run: npm run typecheck
+      - name: Unit tests
+        run: npm test
       - name: Build
         run: npm run build
