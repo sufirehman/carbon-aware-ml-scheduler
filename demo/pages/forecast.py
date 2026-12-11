@@ -1,5 +1,6 @@
 import sys, os
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
+# insert(0): use this repo's camltc, not an older pip-installed copy
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 
 import streamlit as st
 import pandas as pd
@@ -7,7 +8,8 @@ import plotly.graph_objects as go
 import plotly.express as px
 import numpy as np
 
-from camltc.carbon_api import CarbonAPI
+from camltc.scheduler import VOLATILITY_THRESHOLD
+from demo.grid_data import PostcodeNotFound, load_forecast, region_selector, source_note
 
 st.set_page_config(
     page_title="CAML-TC · Forecast",
@@ -142,22 +144,29 @@ div[data-testid="stDataFrame"] { background: transparent !important; }
 </style>
 """, unsafe_allow_html=True)
 
+# ── SIDEBAR
+with st.sidebar:
+    region_id, postcode = region_selector("forecast")
+
+# ── LOAD DATA
+with st.spinner("Querying NESO Carbon Intensity API..."):
+    try:
+        df, meta = load_forecast(region_id, postcode)
+    except PostcodeNotFound:
+        st.error(f"No NESO region found for postcode '{postcode}'. Use an outward code such as RG10.")
+        st.stop()
+    df["confidence"] = df["actual"].notna().map({True: "Actual", False: "Forecast"})
+
+horizon_h = (df["to"].iloc[-1] - df["from"].iloc[0]).total_seconds() / 3600
+
 # ── HEADER
-st.markdown("""
+st.markdown(f"""
 <div class="page-hdr">
     <div class="page-badge">Forecast</div>
     <h1>Carbon Intensity Forecast System</h1>
-    <p>Real-time 24-hour UK grid carbon prediction · National Grid ESO · 30-min resolution · uncertainty-weighted</p>
+    <p>Next {horizon_h:.0f} hours · {source_note(meta)} · 30-min resolution</p>
 </div>
 """, unsafe_allow_html=True)
-
-# ── LOAD DATA
-with st.spinner("Querying National Grid ESO..."):
-    api = CarbonAPI()
-    df = api.get_24h_forecast()
-    df["carbon"] = df["actual"].fillna(df["forecast"])
-    df["from"] = pd.to_datetime(df["from"])
-    df["confidence"] = df["actual"].notna().map({True: "Actual", False: "Forecast"})
 
 # ── ANALYTICS
 peak      = df["carbon"].max()
@@ -166,7 +175,7 @@ avg       = df["carbon"].mean()
 vol       = df["carbon"].std()
 peak_time = df.loc[df["carbon"].idxmax(), "from"]
 low_time  = df.loc[df["carbon"].idxmin(), "from"]
-swing_pct = (peak - low) / peak * 100
+swing_pct = (peak - low) / peak * 100 if peak > 0 else 0.0
 
 # derive real scheduling windows from data
 df_sorted = df.nsmallest(6, "carbon")
@@ -197,14 +206,16 @@ def find_windows(df, n=3, size=3):
             break
     return sorted(windows, key=lambda x: x["avg"])
 
-windows = find_windows(df, n=3, size=3)
+windows = find_windows(df, n=3, size=window_size)
+# Baseline for every saving on this page: a job of the same length started now.
+run_now_avg = float(df["carbon"].iloc[:window_size].mean())
 
 # ── STAT CARDS
 s1, s2, s3, s4 = st.columns(4)
 cards = [
     (s1, "stat stat-r", "Peak Carbon",      f"{peak:.0f}",  f"gCO₂/kWh · {peak_time.strftime('%H:%M')}"),
     (s2, "stat stat-g", "Lowest Carbon",    f"{low:.0f}",   f"gCO₂/kWh · {low_time.strftime('%H:%M')}"),
-    (s3, "stat stat-b", "24-hr Average",    f"{avg:.0f}",   "gCO₂/kWh"),
+    (s3, "stat stat-b", f"{horizon_h:.0f}-hr Average", f"{avg:.0f}", "gCO₂/kWh"),
     (s4, "stat stat-a", "Grid Volatility",  f"±{vol:.0f}",  f"σ · {swing_pct:.0f}% peak-to-low swing"),
 ]
 for col, cls, lbl, val, sub in cards:
@@ -219,14 +230,14 @@ st.markdown("<br>", unsafe_allow_html=True)
 
 # ── MAIN CHART
 st.markdown('<div class="chart-card">', unsafe_allow_html=True)
-st.markdown("""
+st.markdown(f"""
 <div class="chart-hdr">
     <div class="chart-title">
         <span class="cdot" style="background:#22c55e"></span>Actual
         <span class="cdot" style="background:#0ea5e9; margin-left:6px;"></span>Forecast
-        &nbsp;&middot;&nbsp; 24-Hour Carbon Intensity Curve
+        &nbsp;&middot;&nbsp; {horizon_h:.0f}-Hour Average Carbon Intensity Curve
     </div>
-    <div class="chart-meta">gCO&#8322;/kWh &middot; hover for values &middot; optimal window shaded</div>
+    <div class="chart-meta">gCO&#8322;/kWh &middot; average intensity (NESO) &middot; {meta.get('source', '')} &middot; optimal window shaded</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -323,7 +334,7 @@ with col_l:
         bc     = badge_classes[i] if i < len(badge_classes) else "b-ok"
         bl     = badge_labels[i]  if i < len(badge_labels)  else "OK"
         color  = "#22c55e" if i == 0 else ("#f59e0b" if i == 1 else "#475569")
-        saving = ((avg - w["avg"]) / avg * 100) if avg > 0 else 0
+        saving = ((run_now_avg - w["avg"]) / run_now_avg * 100) if run_now_avg > 0 else 0
         t_start = w["start"].strftime("%H:%M")
         t_end   = w["end"].strftime("%H:%M")
         avg_ci  = f"{w['avg']:.0f}"
@@ -333,7 +344,7 @@ with col_l:
             '<div class="win-item">'
             '<div>'
             f'<div class="win-time" style="color:{color}">{t_start} &ndash; {t_end}</div>'
-            f'<div class="win-avg">Avg {avg_ci} gCO&#8322;/kWh &middot; {dur}h window &middot; ~{sav_pct}% below average</div>'
+            f'<div class="win-avg">Avg {avg_ci} gCO&#8322;/kWh &middot; {dur}h window &middot; {sav_pct}% below running now</div>'
             '</div>'
             f'<div class="win-badge {bc}">{bl}</div>'
             '</div>'
@@ -351,12 +362,14 @@ with col_l:
     st.markdown(card_html, unsafe_allow_html=True)
 
 with col_r:
-    max_saving   = min(swing_pct, 70)
+    best_saving  = ((run_now_avg - windows[0]["avg"]) / run_now_avg * 100) if (windows and run_now_avg > 0) else 0.0
     vol_str      = f"{vol:.0f}"
     swing_str    = f"{swing_pct:.0f}"
     low_time_str = low_time.strftime("%H:%M")
-    max_sav_str  = f"{max_saving:.0f}"
-    strategy_str = "RL agent engaged &mdash; high grid volatility detected." if vol > 30 else "Heuristic scheduler sufficient &mdash; moderate grid volatility."
+    best_start_str = windows[0]["start"].strftime("%H:%M") if windows else low_time_str
+    best_sav_str = f"{max(best_saving, 0):.0f}"
+    job_h_str    = f"{window_size * 0.5:.1f}"
+    strategy_str = "RL agent engaged &mdash; high grid volatility detected." if vol > VOLATILITY_THRESHOLD else "Heuristic scheduler sufficient &mdash; moderate grid volatility."
 
     insight_html = (
         '<div class="chart-card">'
@@ -365,14 +378,14 @@ with col_r:
         '<div class="chart-meta">carbon opportunity score</div>'
         '</div>'
         '<div class="insight">'
-        '<div class="ins-lbl">Today&#39;s Carbon Opportunity</div>'
-        f'The UK grid shows <strong style="color:#94a3b8">&plusmn;{vol_str} gCO&#8322;/kWh</strong> volatility '
-        f'today &mdash; a <strong style="color:#22c55e">{swing_str}%</strong> peak-to-low swing '
-        'across 24 hours. This is the window of opportunity CAML-TC exploits.<br><br>'
-        f'<strong style="color:#94a3b8">Recommended action:</strong> Schedule GPU training '
-        f'starting <strong style="color:#22c55e">{low_time_str}</strong> for '
-        'maximum carbon efficiency. Expected saving vs immediate execution: '
-        f'up to <strong style="color:#22c55e">{max_sav_str}%</strong>.<br><br>'
+        '<div class="ins-lbl">Current Carbon Opportunity</div>'
+        f'The grid shows <strong style="color:#94a3b8">&plusmn;{vol_str} gCO&#8322;/kWh</strong> volatility '
+        f'&mdash; a <strong style="color:#22c55e">{swing_str}%</strong> peak-to-low swing '
+        f'over the next {horizon_h:.0f} hours. This is the window of opportunity CAML-TC exploits.<br><br>'
+        f'<strong style="color:#94a3b8">Recommended action:</strong> Schedule a {job_h_str} h job '
+        f'starting <strong style="color:#22c55e">{best_start_str}</strong> UTC. '
+        'Saving vs running now: '
+        f'<strong style="color:#22c55e">{best_sav_str}%</strong>.<br><br>'
         f'<strong style="color:#94a3b8">Strategy:</strong> {strategy_str}'
         '</div></div>'
     )
@@ -399,7 +412,11 @@ with tab1:
         st.json({
             "best_window_start":  str(windows[0]["start"]) if windows else "N/A",
             "best_window_avg":    round(windows[0]["avg"], 1) if windows else "N/A",
-            "strategy_trigger":   "rl" if vol > 30 else "heuristic",
+            "best_window_saving_vs_run_now_pct": round(float(best_saving), 1),
+            "strategy_trigger":   "rl" if vol > VOLATILITY_THRESHOLD else "heuristic",
+            "data_source":        meta.get("source"),
+            "region":             meta.get("region"),
+            "signal":             meta.get("signal"),
             "actual_points":      int(df["confidence"].eq("Actual").sum()),
             "forecast_points":    int(df["confidence"].eq("Forecast").sum()),
         })

@@ -1,15 +1,16 @@
 import sys, os
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
+# insert(0): use this repo's camltc, not an older pip-installed copy
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 import numpy as np
 
-from camltc.carbon_api import CarbonAPI
-from camltc.scheduler import CarbonScheduler
-from core.simulator import MLTrainingSimulator
+from camltc.hardware import HARDWARE_PROFILES, DEFAULT_PROFILE, energy_kwh, emissions_g
+from camltc.scheduler import recommend_window
 from core.report_generator import generate_report
+from demo.grid_data import PostcodeNotFound, load_forecast, region_selector, source_note
 
 st.set_page_config(
     page_title="CAML-TC · Dashboard",
@@ -184,7 +185,7 @@ st.markdown("""
 <div class="page-hdr">
     <div class="page-badge">Dashboard</div>
     <h1>Carbon Intelligence Dashboard</h1>
-    <p>Real-time carbon-aware scheduling for ML workloads · UK National Grid ESO · 30-min resolution</p>
+    <p>Real-time carbon-aware scheduling for ML workloads · average carbon intensity (NESO) · 30-min resolution</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -200,9 +201,14 @@ with st.sidebar:
     duration = st.slider("Training Duration (min)", 30, 240, 60, step=15)
     urgency = st.selectbox("Urgency Level", ["low", "medium", "high"], index=1,
         help="Low = maximise savings · High = run as soon as clean window appears")
+    region_id, postcode = region_selector("overview")
+    hw_keys = list(HARDWARE_PROFILES)
+    hardware = st.selectbox("Hardware", hw_keys, index=hw_keys.index(DEFAULT_PROFILE),
+        format_func=lambda k: HARDWARE_PROFILES[k][0],
+        help="Nominal board power (TDP) of the accelerator, not measured draw")
     st.markdown("---")
     st.markdown('<div class="sb-lbl">Data Source</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sb-info">National Grid ESO<br>Carbon Intensity API<br>api.carbonintensity.org.uk</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sb-info">NESO Carbon Intensity API<br>average intensity, not marginal<br>api.carbonintensity.org.uk</div>', unsafe_allow_html=True)
     st.markdown("---")
     st.markdown('<div class="sb-lbl">Urgency Guide</div>', unsafe_allow_html=True)
     st.markdown('<div class="sb-info">low &rarr; max delay, max savings<br>medium &rarr; balanced default<br>high &rarr; first clean window</div>', unsafe_allow_html=True)
@@ -213,45 +219,45 @@ with col_btn:
     run = st.button("Run Optimisation", type="primary")
 
 if run:
-    with st.spinner("Querying National Grid ESO..."):
-        api = CarbonAPI()
-        df = api.get_24h_forecast()
-        df["carbon"] = df["actual"].fillna(df["forecast"])
+    with st.spinner("Querying NESO Carbon Intensity API..."):
+        try:
+            df, meta = load_forecast(region_id, postcode)
+        except PostcodeNotFound:
+            st.error(f"No NESO region found for postcode '{postcode}'. Use an outward code such as RG10.")
+            st.stop()
 
-        scheduler = CarbonScheduler(df)
-        best, worst, all_windows = scheduler.find_optimal_window(
-            duration_minutes=duration, urgency=urgency
-        )
+        try:
+            plan = recommend_window(df, duration_minutes=duration, urgency=urgency)
+        except ValueError:
+            st.error("Not enough forecast slots ahead for a job this long.")
+            st.stop()
+        best, run_now = plan["best"], plan["run_now"]
 
-        sim = MLTrainingSimulator()
-        runtime = sim.simulate_training(duration_minutes=1)
-        runtime_h = max(runtime / 3600, 0.05)
-        energy = 0.25 * runtime_h
-
-        best_emissions  = sim.calculate_emissions(energy, best["avg_carbon"])
-        worst_emissions = sim.calculate_emissions(energy, worst["avg_carbon"])
-        savings = ((worst_emissions - best_emissions) / worst_emissions) * 100
-
-        # Determine strategy used
-        volatility = float(np.std(df["carbon"].dropna().values))
-        strategy = "rl" if volatility > 30 else "heuristic"
+        energy = energy_kwh(hardware, duration)
+        best_emissions = emissions_g(energy, best["avg_carbon"])
+        now_emissions  = emissions_g(energy, run_now["avg_carbon"])
+        savings = plan["saving_pct"]  # vs running now
 
         st.session_state.update({
-            "df": df, "best": best, "worst": worst,
+            "df": plan["schedule"], "best": best, "run_now": run_now,
             "savings": savings, "best_em": best_emissions,
-            "worst_em": worst_emissions, "strategy": strategy,
-            "all_windows": all_windows, "ready": True
+            "now_em": now_emissions, "strategy": plan["strategy"],
+            "volatility": plan["volatility"], "meta": meta, "energy": energy,
+            "hardware": hardware, "all_windows": plan["all_windows"], "ready": True
         })
 
-if st.session_state.get("ready"):
+if st.session_state.get("ready") and "run_now" in st.session_state:
     df        = st.session_state.df
     best      = st.session_state.best
-    worst     = st.session_state.worst
+    run_now   = st.session_state.run_now
     savings   = st.session_state.savings
     best_em   = st.session_state.best_em
-    worst_em  = st.session_state.worst_em
+    now_em    = st.session_state.now_em
     strategy  = st.session_state.strategy
-    delay_h   = abs((pd.Timestamp(best["start"]) - pd.Timestamp(worst["start"])).total_seconds() / 3600)
+    meta      = st.session_state.meta
+    delay_h   = float(best["delay_hours"])
+    horizon_h = (df["to"].iloc[-1] - df["from"].iloc[0]).total_seconds() / 3600
+    saving_txt = f"↓ {savings:.1f}%" if savings >= 0 else f"↑ {abs(savings):.1f}%"
 
     # ── RESULT HERO
     s_cls  = "strategy-rl" if strategy == "rl" else "strategy-heu"
@@ -259,9 +265,9 @@ if st.session_state.get("ready"):
     st.markdown(f"""
     <div class="result-hero">
         <div class="hero-main">
-            <div class="hero-saving">↓ {savings:.1f}%</div>
+            <div class="hero-saving">{saving_txt}</div>
             <div class="hero-label">
-                emissions reduction vs immediate execution ·
+                emissions vs running now ·
                 delay by <strong>{delay_h:.1f} hours</strong> to shift into a greener grid window
             </div>
         </div>
@@ -277,9 +283,9 @@ if st.session_state.get("ready"):
     # ── KPI ROW
     k1, k2, k3, k4 = st.columns(4)
     for col, cls, lbl, val, sub in [
-        (k1, "kpi-g", "CO₂ Saved",         f"{savings:.1f}%",    "vs immediate execution"),
-        (k2, "kpi-b", "Optimal Emissions",  f"{best_em:.3f} g",   "at best window"),
-        (k3, "kpi-r", "Baseline Emissions", f"{worst_em:.3f} g",  "if run now"),
+        (k1, "kpi-g", "CO₂ Saved",         f"{savings:.1f}%",    "vs running now"),
+        (k2, "kpi-b", "Optimal Emissions",  f"{best_em:.1f} g",   f"at best window · {st.session_state.energy:.2f} kWh"),
+        (k3, "kpi-r", "Run-Now Emissions",  f"{now_em:.1f} g",    "if started immediately"),
         (k4, "kpi-a", "Delay Required",     f"{delay_h:.1f} hr",  "to optimal window"),
     ]:
         with col:
@@ -296,9 +302,9 @@ if st.session_state.get("ready"):
 
     with ch1:
         st.markdown('<div class="chart-card">', unsafe_allow_html=True)
-        st.markdown("""<div class="chart-hdr">
-            <div class="chart-title"><span class="cdot" style="background:#22c55e"></span>24-HR CARBON DECISION TIMELINE</div>
-            <div class="chart-meta">gCO₂/kWh · 30-min intervals · hover for values</div>
+        st.markdown(f"""<div class="chart-hdr">
+            <div class="chart-title"><span class="cdot" style="background:#22c55e"></span>{horizon_h:.0f}-HR CARBON DECISION TIMELINE</div>
+            <div class="chart-meta">average intensity (NESO) · gCO₂/kWh · {meta.get('region', '')} · {meta.get('source', '')}</div>
         </div>""", unsafe_allow_html=True)
 
         fig = go.Figure()
@@ -322,9 +328,10 @@ if st.session_state.get("ready"):
             fillcolor="rgba(34,197,94,0.12)", line_color="rgba(34,197,94,0.3)", line_width=1,
             annotation_text="✓ Optimal", annotation_font_color="#22c55e", annotation_font_size=11
         )
-        fig.add_vrect(x0=worst["start"], x1=worst["end"],
+        fig.add_vrect(x0=run_now["start"], x1=run_now["end"],
             fillcolor="rgba(239,68,68,0.07)", line_color="rgba(239,68,68,0.2)", line_width=1,
-            annotation_text="✗ Now", annotation_font_color="#ef4444", annotation_font_size=11
+            annotation_text="Run now", annotation_position="top right",
+            annotation_font_color="#ef4444", annotation_font_size=11
         )
         fig.update_layout(
             height=290, template="plotly_dark",
@@ -347,9 +354,9 @@ if st.session_state.get("ready"):
 
         fig2 = go.Figure()
         fig2.add_trace(go.Bar(
-            x=["Immediate", "Optimised"],
-            y=[worst_em, best_em],
-            text=[f"{worst_em:.4f}g", f"{best_em:.4f}g"],
+            x=["Run now", "Optimised"],
+            y=[now_em, best_em],
+            text=[f"{now_em:.1f}g", f"{best_em:.1f}g"],
             textposition="auto",
             textfont=dict(family="IBM Plex Mono", size=11, color="#e2e8f0"),
             marker_color=["#ef4444", "#22c55e"],
@@ -375,14 +382,14 @@ if st.session_state.get("ready"):
     import datetime
     ts = datetime.datetime.utcnow().strftime("%H:%M:%S UTC")
     best_start_str  = best['start'].strftime('%Y-%m-%d %H:%M') if hasattr(best['start'], 'strftime') else str(best['start'])
-    worst_start_str = worst['start'].strftime('%Y-%m-%d %H:%M') if hasattr(worst['start'], 'strftime') else str(worst['start'])
+    now_start_str = run_now['start'].strftime('%Y-%m-%d %H:%M') if hasattr(run_now['start'], 'strftime') else str(run_now['start'])
     st.markdown(f"""
     <div class="sys-log">
-        <span class="log-ts">[{ts}]</span><span class="log-g">INIT</span>  National Grid ESO forecast loaded · {len(df)} intervals · 30-min resolution<br>
-        <span class="log-ts">[{ts}]</span><span class="log-g">SCHED</span> Strategy selected: <strong style="color:#94a3b8">{strategy.upper()}</strong> · grid volatility σ = {float(df['carbon'].std()):.1f} gCO₂/kWh<br>
+        <span class="log-ts">[{ts}]</span><span class="log-g">INIT</span>  {source_note(meta)} · {len(df)} intervals ahead · 30-min resolution<br>
+        <span class="log-ts">[{ts}]</span><span class="log-g">SCHED</span> Strategy selected: <strong style="color:#94a3b8">{strategy.upper()}</strong> · grid volatility σ = {st.session_state.volatility:.1f} gCO₂/kWh<br>
         <span class="log-ts">[{ts}]</span><span class="log-g">OPT</span>   Best window → {best_start_str} · avg <strong style="color:#22c55e">{best['avg_carbon']:.1f} gCO₂/kWh</strong><br>
-        <span class="log-ts">[{ts}]</span><span class="log-g">BASE</span>  Baseline window → {worst_start_str} · avg <strong style="color:#ef4444">{worst['avg_carbon']:.1f} gCO₂/kWh</strong><br>
-        <span class="log-ok">✓ DONE</span> Optimisation complete · <strong style="color:#22c55e">{savings:.1f}% CO₂ reduction</strong> achieved by delaying {delay_h:.1f} h
+        <span class="log-ts">[{ts}]</span><span class="log-g">BASE</span>  Run now → {now_start_str} · avg <strong style="color:#ef4444">{run_now['avg_carbon']:.1f} gCO₂/kWh</strong><br>
+        <span class="log-ok">✓ DONE</span> Optimisation complete · <strong style="color:#22c55e">{savings:.1f}% CO₂ vs running now</strong> by delaying {delay_h:.1f} h
     </div>
     """, unsafe_allow_html=True)
 
@@ -392,7 +399,7 @@ if st.session_state.get("ready"):
     r1, _ = st.columns([1, 4])
     with r1:
         if st.button("Generate PDF Report", type="secondary"):
-            file = generate_report(savings, best, worst)
+            file = generate_report(savings, best, run_now, source=meta.get("source", "live"))
             with open(file, "rb") as f:
                 st.download_button("Download Report", f, file_name="caml_tc_report.pdf",
                                    mime="application/pdf")
@@ -416,7 +423,7 @@ else:
             Configure training duration and urgency · then run optimisation
         </div>
         <div style="font-size:12px; color:#1e293b; margin-top:10px;">
-            The scheduler will query the National Grid ESO API and return the optimal execution window
+            The scheduler will query the NESO Carbon Intensity API and return the optimal execution window
         </div>
     </div>
     """, unsafe_allow_html=True)

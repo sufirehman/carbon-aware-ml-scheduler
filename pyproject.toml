@@ -51,3 +51,7 @@ include-package-data = true
 
 [tool.setuptools.package-data]
 "*" = ["LICENSE"]
+"camltc" = ["data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,4 +1,11 @@
+import sys, os
+# insert(0): use this repo's camltc, not an older pip-installed copy
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
 import streamlit as st
+
+from camltc.scheduler import VOLATILITY_THRESHOLD
+from demo.grid_data import RL_DEFAULT_EPISODES, live_comparison, load_forecast, load_generation_mix
 
 st.set_page_config(
     page_title="CAML-TC · Carbon-Aware ML Scheduler",
@@ -325,16 +332,38 @@ div.stButton > button[kind="secondary"]:hover {
 </style>
 """, unsafe_allow_html=True)
 
+# ── LIVE DATA (cached 30 min; falls back to a labelled cached snapshot)
+grid_df, grid_meta = load_forecast()
+gen_mix = load_generation_mix()
+cmp = live_comparison(60, "medium")
+
+src_tag   = "LIVE" if grid_meta.get("source") == "live" else "CACHED"
+now_ci    = float(grid_df["carbon"].iloc[0])
+avg_ci    = float(grid_df["carbon"].mean())
+low_idx   = grid_df["carbon"].idxmin()
+low_ci    = float(grid_df.loc[low_idx, "carbon"])
+low_at    = grid_df.loc[low_idx, "from"].strftime("%a %H:%M")
+horizon_h = (grid_df["to"].iloc[-1] - grid_df["from"].iloc[0]).total_seconds() / 3600
+now_vs_avg = (now_ci - avg_ci) / avg_ci * 100 if avg_ci else 0.0
+headline  = cmp["rl_saving"] if cmp["rl_saving"] is not None and cmp["volatility"] > VOLATILITY_THRESHOLD else cmp["heuristic_saving"]
+
 # ── TICKER
 ticker_items = [
-    ("CARBON NOW",       "178 gCO₂/kWh", "▼ 12%",   "up"),
-    ("WIND CAPACITY",    "32.4 GW",       "▲ 4.1%",  "up"),
-    ("SOLAR OUTPUT",     "7.1 GW",        "▲ 2.2%",  "up"),
-    ("GRID DEMAND",      "38.2 GW",       "▼ 1.0%",  "dn"),
-    ("COAL ONLINE",      "0 GW",          "NET ZERO", "up"),
-    ("RENEWABLES MIX",   "58%",           "▲ 6pt",   "up"),
-    ("FORECAST HORIZON", "24 hr",         "LIVE",     "up"),
+    ("CARBON NOW", f"{now_ci:.0f} gCO₂/kWh",
+     f"{'▼' if now_vs_avg <= 0 else '▲'} {abs(now_vs_avg):.0f}% vs {horizon_h:.0f}h avg", "up" if now_vs_avg <= 0 else "dn"),
+    ("GRID INDEX", str(grid_df["index"].iloc[0]).upper(), src_tag, "up"),
+    (f"{horizon_h:.0f}H LOW", f"{low_ci:.0f} gCO₂/kWh", low_at + " UTC", "up"),
+    ("BEST 1H WINDOW", f"{max(headline, 0):.0f}% below run now", cmp["best_start"].strftime("%a %H:%M") + " UTC", "up"),
 ]
+if gen_mix:
+    renew = gen_mix.get("wind", 0) + gen_mix.get("solar", 0) + gen_mix.get("hydro", 0)
+    ticker_items += [
+        ("WIND", f"{gen_mix.get('wind', 0):.0f}%", "LIVE", "up"),
+        ("SOLAR", f"{gen_mix.get('solar', 0):.0f}%", "LIVE", "up"),
+        ("GAS", f"{gen_mix.get('gas', 0):.0f}%", "LIVE", "dn"),
+        ("WIND+SOLAR+HYDRO", f"{renew:.0f}%", "LIVE", "up"),
+    ]
+ticker_items.append(("FORECAST HORIZON", f"{horizon_h:.0f} hr", src_tag, "up"))
 items_html = ""
 for label, val, delta, d in ticker_items * 2:
     cls = "t-up" if d == "up" else "t-dn"
@@ -364,12 +393,12 @@ st.markdown("""
         <a class="nav-link" href="/simulation">Simulation</a>
         <a class="nav-link" href="https://pypi.org/project/caml-tc" target="_blank">PyPI &#8599;</a>
     </div>
-    <div class="nav-pill">UK National Grid &middot; ESO API</div>
+    <div class="nav-pill">Average intensity &middot; NESO API</div>
 </div>
 """, unsafe_allow_html=True)
 
 # ── HERO
-st.markdown("""
+st.markdown(f"""
 <div class="hero-wrap">
     <div class="hero-cite-top">
         IEEE EEEIC 2026 &nbsp;&middot;&nbsp; Scopus-indexed
@@ -379,12 +408,13 @@ st.markdown("""
         The carbon cost of ML training<br>is a matter of timing
     </h1>
     <p class="hero-sub">
-        CAML-TC uses real-time UK National Grid carbon data and a risk-aware Q-learning agent
-        to temporally shift ML training workloads into low-carbon grid windows &mdash; reducing
-        emissions by 28&ndash;34% in realistic conditions and over 50% under high grid variability.
+        CAML-TC uses the NESO carbon intensity forecast (average, not marginal) and a Q-learning agent
+        to shift ML training workloads into low-carbon grid windows. Right now, a 1-hour job placed
+        in the best window of the next {horizon_h:.0f} hours emits {max(headline, 0):.0f}% less than
+        starting it immediately ({grid_meta.get('source', 'live')} data).
     </p>
     <p class="hero-install">
-        <code>pip install caml-tc</code> &nbsp;&middot;&nbsp; MIT License &nbsp;&middot;&nbsp; Python 3.8+
+        <code>pip install caml-tc</code> &nbsp;&middot;&nbsp; MIT License &nbsp;&middot;&nbsp; Python 3.9+
     </p>
     <div class="hero-cta">
         <a class="btn-primary" href="/overview" target="_self">Open Dashboard &rarr;</a>
@@ -394,23 +424,23 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ── IMPACT STRIP
-st.markdown("""
+st.markdown(f"""
 <div class="impact-row">
     <div class="impact-cell">
-        <span class="impact-n">28&ndash;34%</span>
-        <span class="impact-l">CO&#8322; reduction<br>realistic UK grid conditions</span>
+        <span class="impact-n">{max(headline, 0):.0f}%</span>
+        <span class="impact-l">CO&#8322; saving vs running now<br>1-hr job &middot; {src_tag.lower()} forecast</span>
     </div>
     <div class="impact-cell">
-        <span class="impact-n">&gt;50%</span>
-        <span class="impact-l">CO&#8322; reduction<br>high grid variability</span>
+        <span class="impact-n">{now_ci:.0f}</span>
+        <span class="impact-l">gCO&#8322;/kWh now<br>average intensity (NESO)</span>
     </div>
     <div class="impact-cell">
-        <span class="impact-n">8,000</span>
-        <span class="impact-l">RL training episodes<br>real UK National Grid data</span>
+        <span class="impact-n">{RL_DEFAULT_EPISODES:,}</span>
+        <span class="impact-l">RL training episodes<br>per scheduling decision</span>
     </div>
     <div class="impact-cell">
-        <span class="impact-n">24 hr</span>
-        <span class="impact-l">forecast horizon<br>exponential confidence decay</span>
+        <span class="impact-n">{horizon_h:.0f} hr</span>
+        <span class="impact-l">forecast horizon<br>{len(grid_df)} half-hour slots ahead</span>
     </div>
 </div>
 """, unsafe_allow_html=True)
@@ -432,7 +462,7 @@ st.markdown("""
                 </svg>
             </div>
             <div class="pipe-title">Grid API</div>
-            <div class="pipe-desc">Real-time + 24 h forecast from National Grid ESO at 30-min resolution</div>
+            <div class="pipe-desc">Real-time + 48 h average-intensity forecast from NESO at 30-min resolution</div>
         </div>
         <div class="pipe-arrow">&#8594;</div>
         <div class="pipe-step">
@@ -468,14 +498,14 @@ st.markdown("""
                 </svg>
             </div>
             <div class="pipe-title">Optimal Window</div>
-            <div class="pipe-desc">Execution window with quantified CO&#8322; savings vs immediate baseline</div>
+            <div class="pipe-desc">Execution window with quantified CO&#8322; savings vs running now</div>
         </div>
     </div>
 </div>
 """, unsafe_allow_html=True)
 
 # ── KEY CONTRIBUTIONS
-st.markdown("""
+st.markdown(f"""
 <div class="section" style="padding-top: 0;">
     <div class="section-eye">Key Contributions</div>
     <h2 class="section-h2">Research contributions</h2>
@@ -528,7 +558,7 @@ st.markdown("""
                 </svg>
             </div>
             <div class="feat-title">Hybrid strategy selection</div>
-            <div class="feat-body">Heuristic scheduler handles stable grids. RL agent activates when volatility exceeds threshold (&sigma; &gt; 30 gCO&#8322;/kWh) &mdash; where static rules break down.</div>
+            <div class="feat-body">Heuristic scheduler handles stable grids. RL agent activates when volatility exceeds threshold (&sigma; &gt; {VOLATILITY_THRESHOLD:.0f} gCO&#8322;/kWh) &mdash; where static rules break down.</div>
         </div>
         <div class="feat-card">
             <div class="feat-icon">
@@ -538,7 +568,7 @@ st.markdown("""
                 </svg>
             </div>
             <div class="feat-title">CodeCarbon validation</div>
-            <div class="feat-body">Results validated with CodeCarbon emissions measurement &mdash; not simulated numbers. Reproducible experimental pipeline across 5 runs.</div>
+            <div class="feat-body">Results validated with CodeCarbon emissions measurement &mdash; not simulated numbers. Reproducible experimental pipeline on the Simulation page.</div>
         </div>
         <div class="feat-card">
             <div class="feat-icon">
@@ -556,18 +586,32 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# ── VALIDATED RESULTS
-st.markdown("""
+# ── LIVE RESULTS
+run_now_avg = cmp["run_now_avg"]
+heur_avg, heur_save = cmp["heuristic_avg"], cmp["heuristic_saving"]
+rl_avg, rl_save = cmp["rl_avg"], cmp["rl_saving"]
+
+def _rel(v):
+    return 0 if not run_now_avg else max(0.0, min(100.0, v / run_now_avg * 100))
+
+if rl_avg is not None:
+    rl_cells = (f'<td class="td-best">{rl_save:.1f}%</td>'
+                f'<td><div class="bar-wrap"><div class="bar-fill" style="width:{_rel(rl_avg):.0f}%;background:#22c55e;"></div></div></td>')
+else:
+    rl_cells = '<td class="td-best">n/a</td><td></td>'
+rl_avg_txt = f"{rl_avg:.0f} gCO&#8322;/kWh" if rl_avg is not None else "n/a"
+
+st.markdown(f"""
 <div class="results-strip">
     <div class="results-inner">
-        <div class="section-eye" style="margin-bottom:10px;">Validated Results</div>
-        <h2 class="section-h2">Tested on real UK National Grid data</h2>
-        <p class="section-sub">Emissions measured with CodeCarbon across 5 experimental runs</p>
+        <div class="section-eye" style="margin-bottom:10px;">Live Results</div>
+        <h2 class="section-h2">Run now vs scheduled, on the current forecast</h2>
+        <p class="section-sub">1-hr job &middot; medium urgency &middot; average intensity (NESO) &middot; {grid_meta.get('detail', '')} &middot; savings vs running now</p>
         <table class="results-table">
             <thead>
                 <tr>
                     <th>Strategy</th>
-                    <th>Conditions</th>
+                    <th>Avg Intensity</th>
                     <th>CO&#8322; Reduction</th>
                     <th>Relative Emissions</th>
                     <th>Notes</th>
@@ -575,32 +619,24 @@ st.markdown("""
             </thead>
             <tbody>
                 <tr>
-                    <td class="td-strategy" style="color:#ef4444;">Baseline</td>
-                    <td>Immediate execution</td>
-                    <td style="color:#ef4444;">0%</td>
+                    <td class="td-strategy" style="color:#ef4444;">Run now</td>
+                    <td>{run_now_avg:.0f} gCO&#8322;/kWh</td>
+                    <td style="color:#ef4444;">baseline</td>
                     <td><div class="bar-wrap"><div class="bar-fill" style="width:100%;background:#ef4444;"></div></div></td>
-                    <td>Industry default &mdash; no carbon awareness</td>
+                    <td>Start immediately &mdash; no carbon awareness</td>
                 </tr>
                 <tr>
                     <td class="td-strategy" style="color:#f59e0b;">Heuristic</td>
-                    <td>Realistic UK grid</td>
-                    <td style="color:#f59e0b;">~28%</td>
-                    <td><div class="bar-wrap"><div class="bar-fill" style="width:72%;background:#f59e0b;"></div></div></td>
-                    <td>Strong interpretable baseline</td>
+                    <td>{heur_avg:.0f} gCO&#8322;/kWh</td>
+                    <td style="color:#f59e0b;">{heur_save:.1f}%</td>
+                    <td><div class="bar-wrap"><div class="bar-fill" style="width:{_rel(heur_avg):.0f}%;background:#f59e0b;"></div></div></td>
+                    <td>Best scored window in the next {horizon_h:.0f} h</td>
                 </tr>
                 <tr>
                     <td class="td-strategy">RL Agent (CAML-TC)</td>
-                    <td>Realistic UK grid</td>
-                    <td class="td-best">28&ndash;34%</td>
-                    <td><div class="bar-wrap"><div class="bar-fill" style="width:66%;background:#22c55e;"></div></div></td>
-                    <td>Matches heuristic on stable grids</td>
-                </tr>
-                <tr>
-                    <td class="td-strategy">RL Agent (CAML-TC)</td>
-                    <td>High volatility / optimal</td>
-                    <td class="td-best">&gt;50%</td>
-                    <td><div class="bar-wrap"><div class="bar-fill" style="width:48%;background:#22c55e;"></div></div></td>
-                    <td>RL outperforms heuristic where it matters most</td>
+                    <td>{rl_avg_txt}</td>
+                    {rl_cells}
+                    <td>Q-learning on the same forecast it acts on (not a held-out test)</td>
                 </tr>
             </tbody>
         </table>

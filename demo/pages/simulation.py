@@ -1,7 +1,8 @@
 import sys, os
 import numpy as np
 
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
+# insert(0): use this repo's camltc, not an older pip-installed copy
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 try:
     from core.experiment import run_experiment
 except ImportError:
@@ -12,7 +13,11 @@ import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 
-from camltc.carbon_api import CarbonAPI
+from camltc.hardware import energy_kwh as profile_energy_kwh
+from camltc.scheduler import slots_for_duration
+from demo.grid_data import load_forecast, source_note
+
+SIM_JOB_MINUTES = 60
 
 st.set_page_config(
     page_title="CAML-TC · Simulation Lab",
@@ -194,7 +199,7 @@ with guide_col:
         </div>
         <div class="info-row">
             <div class="info-method" style="color:#22c55e;">RL Agent</div>
-            <div class="info-desc">Q-learning MDP trained on 8,000 episodes of real UK grid data. Outperforms heuristic under high grid volatility.</div>
+            <div class="info-desc">Q-learning MDP trained on the same live forecast it then acts on (a search over a known curve, not a held-out test).</div>
         </div>
     </div>
     """, unsafe_allow_html=True)
@@ -206,12 +211,10 @@ with main_col:
         prog = st.progress(0)
         status = st.empty()
 
-        status.markdown('<div class="sys-log"><span class="log-g">INIT</span>  Loading 24-hour National Grid ESO forecast...</div>', unsafe_allow_html=True)
+        status.markdown('<div class="sys-log"><span class="log-g">INIT</span>  Loading NESO forecast (average intensity)...</div>', unsafe_allow_html=True)
         prog.progress(8)
 
-        api = CarbonAPI()
-        df_raw = api.get_24h_forecast()
-        df_raw["carbon"] = df_raw["actual"].fillna(df_raw["forecast"])
+        df_raw, sim_meta = load_forecast()
 
         base_carbon = df_raw["carbon"].values.copy()
         trend = np.sin(np.linspace(0, np.pi, len(df_raw))) * 5
@@ -241,6 +244,7 @@ with main_col:
             "sim_vol_sim": sim_vol,
             "sim_runs": runs,
             "sim_noise": noise_level,
+            "sim_meta": sim_meta,
             "sim_ready": True
         })
 
@@ -260,26 +264,27 @@ with main_col:
         from camltc.rl_agent import RLScheduler as _RL
 
         carbon_vals = df_raw["carbon"].dropna().values
-        energy_kwh  = 0.065 * (10 / 60)   # 65W CPU x 10-min simulated job
+        n_slots     = slots_for_duration(SIM_JOB_MINUTES)
+        energy_kwh  = profile_energy_kwh("cpu", SIM_JOB_MINUTES)  # nominal CPU power x job length
 
-        # Baseline: 75th pct = representative "run now" without scheduling
-        base_ci = float(np.percentile(carbon_vals, 75))
+        # Baseline: the same job started now (first slots of the forecast)
+        base_ci = float(np.mean(carbon_vals[:n_slots]))
         try:
             _s = _Sched(df_raw)
-            _best, _worst, _ = _s.find_optimal_window(duration_minutes=60, urgency="medium")
+            _best, _worst, _ = _s.find_optimal_window(duration_minutes=SIM_JOB_MINUTES, urgency="medium")
             heur_ci = float(_best["avg_carbon"])
         except Exception:
-            heur_ci = float(np.percentile(carbon_vals, 25))
+            heur_ci = base_ci
         try:
             _rl = _RL(carbon_vals, episodes=500)
-            _idx = _rl.train()
-            rl_ci = float(np.mean(carbon_vals[_idx:min(_idx+2, len(carbon_vals))]))
+            _idx = min(_rl.train(), len(carbon_vals) - n_slots)
+            rl_ci = float(np.mean(carbon_vals[_idx:_idx + n_slots]))
         except Exception:
-            rl_ci = float(np.percentile(carbon_vals, 20))
+            rl_ci = base_ci
 
-        base_g = base_ci * energy_kwh * 1000
-        heur_g = heur_ci * energy_kwh * 1000
-        rl_g   = rl_ci   * energy_kwh * 1000
+        base_g = base_ci * energy_kwh
+        heur_g = heur_ci * energy_kwh
+        rl_g   = rl_ci   * energy_kwh
 
         heur_save = (base_g - heur_g) / base_g * 100
         rl_save   = (base_g - rl_g)   / base_g * 100
@@ -310,7 +315,7 @@ with main_col:
             <div class="comp-title">Relative Emissions &middot; Baseline = 100%</div>
             <div class="comp-row">
                 <div class="comp-labels">
-                    <span>Baseline &nbsp;<span style="color:#1e293b">({base_ci:.0f} gCO&#8322;/kWh &middot; no delay)</span></span>
+                    <span>Baseline &nbsp;<span style="color:#1e293b">({base_ci:.0f} gCO&#8322;/kWh &middot; run now)</span></span>
                     <span style="color:#ef4444">100% &mdash; {base_g:.2f} g CO&#8322;</span>
                 </div>
                 <div class="comp-track"><div class="comp-fill" style="width:100%;background:#ef4444;"></div></div>
@@ -413,7 +418,8 @@ with main_col:
         ts = datetime.datetime.utcnow().strftime("%H:%M:%S UTC")
         st.markdown(f"""
         <div class="sys-log">
-            <span class="log-ts">[{ts}]</span><span class="log-g">EXP</span>   {n_runs}-run experiment &middot; noise &sigma;={noise} gCO&#8322;/kWh<br>
+            <span class="log-ts">[{ts}]</span><span class="log-g">DATA</span>  {source_note(st.session_state.get("sim_meta", {}))}<br>
+            <span class="log-ts">[{ts}]</span><span class="log-g">EXP</span>   {n_runs}-run experiment &middot; noise &sigma;={noise} gCO&#8322;/kWh &middot; {SIM_JOB_MINUTES}-min job &middot; savings vs run now<br>
             <span class="log-ts">[{ts}]</span><span class="log-g">GRID</span>  base &sigma;={real_vol:.1f} &rarr; sim &sigma;={sim_vol:.1f} gCO&#8322;/kWh<br>
             <span class="log-ts">[{ts}]</span><span class="log-g">BASE</span>  Baseline slot: {base_ci:.0f} gCO&#8322;/kWh &rarr; {base_g:.2f}g CO&#8322;<br>
             <span class="log-ts">[{ts}]</span><span class="log-g">HEUR</span>  Heuristic slot: {heur_ci:.0f} gCO&#8322;/kWh &rarr; {heur_g:.2f}g CO&#8322; (&darr; {heur_save:.1f}%)<br>
