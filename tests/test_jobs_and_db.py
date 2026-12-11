@@ -1,5 +1,4 @@
-"""Forecast logger, snapshot and migrations, against SQLite (no network, no Neon)."""
-import json
+"""Forecast logger and migrations, against SQLite (no network, no Neon)."""
 from pathlib import Path
 
 import pandas as pd
@@ -46,24 +45,17 @@ class FakeProvider:
         self.df = df
 
     def fetch_live(self, now=None):
-        self.df.attrs.update(source="live", region="GB (national)", detail="live · test",
-                             signal="Average carbon intensity (NESO)")
+        self.df.attrs.update(source="live")
         return self.df
 
-    def get_generation_mix(self):
-        return {"wind": 50.0, "gas": 20.0}
 
-
-def test_logger_logs_once_and_writes_snapshot(sqlite_url, tmp_path):
+def test_logger_logs_once(sqlite_url):
     engine = upgrade(sqlite_url)
-    snap = tmp_path / "public" / "snapshot.json"
     provider = FakeProvider(make_forecast([200, 150, 100, 120]))
 
-    out = forecast_logger.run(snap, use_db=True, now=NOW, provider=provider, engine=engine)
-    assert out["inserted"] == 4
+    assert forecast_logger.run(now=NOW, provider=provider, engine=engine)["inserted"] == 4
     # Same fetch time again: no duplicates.
-    again = forecast_logger.run(snap, use_db=True, now=NOW, provider=provider, engine=engine)
-    assert again["inserted"] == 0
+    assert forecast_logger.run(now=NOW, provider=provider, engine=engine)["inserted"] == 0
 
     with engine.connect() as conn:
         rows = conn.execute(text("select lead_minutes, forecast from forecast_log order by slot_from")).fetchall()
@@ -71,27 +63,20 @@ def test_logger_logs_once_and_writes_snapshot(sqlite_url, tmp_path):
     assert [r[0] for r in rows] == [0, 20, 50, 80]
     assert [r[1] for r in rows] == [200, 150, 100, 120]
 
-    data = json.loads(snap.read_text(encoding="utf-8"))
-    assert data["source"] == "live"
-    assert data["current"]["intensity"] == 200
-    assert data["generation_mix"]["wind"] == 50.0
-    assert len(data["slots"]) == 4
 
-
-def test_logger_never_publishes_fallback(tmp_path):
+def test_logger_writes_nothing_when_neso_is_down(sqlite_url):
     class Down(FakeProvider):
         def fetch_live(self, now=None):
             raise RuntimeError("NESO down")
 
-    snap = tmp_path / "snapshot.json"
-    snap.write_text('{"old": true}', encoding="utf-8")
+    engine = upgrade(sqlite_url)
     with pytest.raises(RuntimeError):
-        forecast_logger.run(snap, use_db=False, now=NOW, provider=Down(pd.DataFrame()))
-    assert json.loads(snap.read_text(encoding="utf-8")) == {"old": True}
+        forecast_logger.run(now=NOW, provider=Down(pd.DataFrame()), engine=engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("select count(*) from forecast_log")).scalar() == 0
 
 
-def test_logger_require_db_without_url(monkeypatch, tmp_path):
+def test_logger_requires_database_url(monkeypatch):
     monkeypatch.setattr("api.db.database_url", lambda: None)
     with pytest.raises(SystemExit):
-        forecast_logger.run(tmp_path / "s.json", use_db=True, now=NOW,
-                            provider=FakeProvider(make_forecast([100, 100])))
+        forecast_logger.run(now=NOW, provider=FakeProvider(make_forecast([100, 100])))

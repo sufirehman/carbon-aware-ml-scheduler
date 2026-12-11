@@ -6,7 +6,7 @@ import { LineChart } from "echarts/charts";
 import { GridComponent, MarkAreaComponent, MarkLineComponent, TooltipComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 import type { Slot } from "@/lib/api";
-import { slotValue } from "@/lib/snapshot";
+import { slotValue } from "@/lib/grid-math";
 import { fmtDayTime, fmtTime } from "@/lib/format";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, MarkAreaComponent, MarkLineComponent, SVGRenderer]);

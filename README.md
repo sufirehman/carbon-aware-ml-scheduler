@@ -162,7 +162,7 @@ CarbonScheduler(duration_minutes=30, urgency="high").recommend()
 camltc/            pip package: NESO provider + cache, scheduler, RL agent, hardware profiles
 api/               FastAPI service (/health, /grid, /plan) + SQLAlchemy models and Alembic migrations
 web/               Next.js app (TypeScript, Tailwind, shadcn/ui, ECharts)
-jobs/              scheduled scripts: forecast logger + grid snapshot
+jobs/              scheduled scripts: forecast logger (every 30 min, GitHub Actions)
 legacy_streamlit/  the original Streamlit demo, kept live until the web app matches it
 tests/             pytest for camltc/ and api/
 ```
@@ -174,8 +174,8 @@ pip install -e ".[dev,api]"
 cp .env.example .env              # DATABASE_URL = your Neon dev branch
 alembic -c api/alembic.ini upgrade head
 uvicorn api.main:app --reload     # http://localhost:8000/docs
-python -m jobs.forecast_logger    # log one forecast + write web/public/snapshot.json
-cd web && npm install && npm run dev
+python -m jobs.forecast_logger    # log one forecast to forecast_log
+cd web && npm install && npm run dev   # needs web/.env.local with DATABASE_URL for /api/snapshot
 ```
 
 ---

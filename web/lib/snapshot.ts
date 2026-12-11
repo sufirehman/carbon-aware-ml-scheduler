@@ -1,15 +1,19 @@
 "use client";
 
 /**
- * The grid snapshot written every 30 min by jobs/forecast_logger.py (GitHub Actions).
- * Read client-side so "now" is the visitor's clock: past slots are dropped and the
- * snapshot's age is shown, and an old snapshot is labelled "cached", not "forecast".
+ * The grid snapshot, served by GET /api/snapshot from the latest forecast in Neon
+ * (logged every 30 min by jobs/forecast_logger.py), or a bundled fallback labelled "cached".
+ * Read client-side so "now" is the visitor's clock: past slots are dropped, the data's age
+ * is shown, and data older than 2 hours is labelled "cached", not "forecast".
  */
 import { useEffect, useState } from "react";
 import type { GridResponse, Slot } from "./api";
+import { cleanestBlock, futureSlots, slotValue } from "./grid-math";
 
-export const SNAPSHOT_URL = "/snapshot.json";
-/** Older than this, the snapshot is shown as cached data rather than the current forecast. */
+export { slotValue } from "./grid-math";
+
+export const SNAPSHOT_URL = "/api/snapshot";
+/** Older than this, the data is shown as cached rather than the current forecast. */
 export const STALE_AFTER_MS = 2 * 60 * 60 * 1000;
 
 export type Provenance = "forecast" | "actual" | "cached";
@@ -18,16 +22,17 @@ export interface GridView {
   snapshot: GridResponse;
   now: number;
   slots: Slot[];
+  /** When NESO data was fetched (not when the response was built or cached). */
+  fetchedAt: number;
   ageMs: number;
   stale: boolean;
   current: { value: number; kind: Provenance; from: string; to: string } | null;
 }
 
-export const slotValue = (s: Slot): number | null => s.actual ?? s.forecast ?? null;
-
 export function viewOf(snapshot: GridResponse, now = Date.now()): GridView {
-  const slots = snapshot.slots.filter((s) => Date.parse(s.to) > now);
-  const ageMs = now - Date.parse(snapshot.generated_at);
+  const slots = futureSlots(snapshot.slots, now);
+  const fetchedAt = Date.parse(snapshot.fetched_at ?? snapshot.generated_at);
+  const ageMs = now - fetchedAt;
   const stale = snapshot.source !== "live" || ageMs > STALE_AFTER_MS;
   const first = slots[0];
   const value = first ? slotValue(first) : null;
@@ -35,24 +40,12 @@ export function viewOf(snapshot: GridResponse, now = Date.now()): GridView {
     first && value != null
       ? { value, kind: (stale ? "cached" : first.actual != null ? "actual" : "forecast") as Provenance, from: first.from, to: first.to }
       : null;
-  return { snapshot, now, slots, ageMs, stale, current };
+  return { snapshot, now, slots, fetchedAt, ageMs, stale, current };
 }
 
 /** Lowest-average block of `hours`, starting no earlier than now, ending within `withinHours`. */
 export function cleanestWindow(view: GridView, hours: number, withinHours = 24) {
-  const limit = view.now + withinHours * 3600_000;
-  const slots = view.slots.filter((s) => Date.parse(s.to) <= limit);
-  const size = Math.max(1, Math.ceil((hours * 60) / 30));
-  let best: { start: number; end: number; avg: number } | null = null;
-  for (let i = 0; i + size <= slots.length; i++) {
-    const vals = slots.slice(i, i + size).map(slotValue);
-    if (vals.some((v) => v == null)) continue;
-    const avg = (vals as number[]).reduce((a, b) => a + b, 0) / size;
-    if (!best || avg < best.avg) {
-      best = { start: Math.max(Date.parse(slots[i].from), view.now), end: Date.parse(slots[i + size - 1].to), avg };
-    }
-  }
-  return best;
+  return cleanestBlock(view.slots, hours, view.now, withinHours);
 }
 
 type State = { status: "loading" } | { status: "error"; error: string } | { status: "ready"; view: GridView };
@@ -63,7 +56,7 @@ export function useGridSnapshot(): State {
     let cancelled = false;
     fetch(SNAPSHOT_URL, { cache: "no-store" })
       .then((r) => {
-        if (!r.ok) throw new Error(`snapshot.json: HTTP ${r.status}`);
+        if (!r.ok) throw new Error(`${SNAPSHOT_URL}: HTTP ${r.status}`);
         return r.json() as Promise<GridResponse>;
       })
       .then((snap) => !cancelled && setState({ status: "ready", view: viewOf(snap) }))

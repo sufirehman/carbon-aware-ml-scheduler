@@ -26,3 +26,6 @@ carbon_report.pdf
 
 # Local tooling
 .claude/
+
+# Retired: the web app reads /api/snapshot (Neon) now
+web/public/snapshot.json

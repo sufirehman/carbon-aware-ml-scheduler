@@ -113,7 +113,7 @@ export interface components {
         };
         /**
          * GridResponse
-         * @description Also the shape of web/public/snapshot.json.
+         * @description Also the shape of the web app's GET /api/snapshot.
          */
         GridResponse: {
             /** Cleanest */

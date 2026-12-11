@@ -1,26 +1,22 @@
-"""Every 30 minutes: fetch the live NESO fw48h forecast, log it to Postgres, write the snapshot.
+"""Every 30 minutes: fetch the live NESO fw48h forecast and log it to Postgres (forecast_log).
 
-    python -m jobs.forecast_logger                 # DB if DATABASE_URL is set, plus snapshot
-    python -m jobs.forecast_logger --require-db    # fail if the DB is not configured (CI)
-    python -m jobs.forecast_logger --no-db         # snapshot only
+    python -m jobs.forecast_logger      # needs DATABASE_URL (env or .env)
 
-Only live data is logged. If NESO is down the run fails and the previous snapshot is
-left in place: logging the bundled fallback would poison the forecast-error history.
+The web app reads the latest logged forecast through GET /api/snapshot.
+Only live data is logged. If NESO is down the run fails and nothing is written:
+logging the bundled fallback would poison the forecast-error history.
 """
 from __future__ import annotations
 
 import argparse
 import logging
 import sys
-from pathlib import Path
 from typing import Optional
 
 import pandas as pd
 from sqlalchemy.engine import Engine
 
 from camltc.providers import NESOProvider
-
-from .snapshot import DEFAULT_PATH, build_snapshot, write_snapshot
 
 log = logging.getLogger("forecast_logger")
 
@@ -60,42 +56,24 @@ def log_forecast(engine: Engine, rows: list[dict]) -> int:
     return result.rowcount or 0
 
 
-def run(snapshot_path: Path = DEFAULT_PATH, use_db: Optional[bool] = None,
-        now: Optional[pd.Timestamp] = None, provider: Optional[NESOProvider] = None,
+def run(now: Optional[pd.Timestamp] = None, provider: Optional[NESOProvider] = None,
         engine: Optional[Engine] = None) -> dict:
-    """use_db: True = required, False = skip, None = use it if DATABASE_URL is set."""
     from api import db
 
+    if engine is None and db.database_url() is None:
+        raise SystemExit("DATABASE_URL is not set (put it in .env locally, or in the environment)")
     now = (pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)).floor("min")
     provider = provider or NESOProvider()
-    df = provider.fetch_live(now)  # raises on failure: never log or publish fallback data
-    mix = provider.get_generation_mix()
-
-    inserted = None
-    if use_db is not False:
-        if engine is None and db.database_url() is None:
-            if use_db:
-                raise SystemExit("DATABASE_URL is not set but --require-db was given")
-            log.warning("DATABASE_URL not set: skipping the forecast log")
-        else:
-            inserted = log_forecast(engine or db.get_engine(), forecast_rows(df, now))
-            log.info("logged %s forecast slots", inserted)
-
-    path = write_snapshot(build_snapshot(df, now=now, generation_mix=mix), snapshot_path)
-    log.info("wrote %s (%d slots, %s)", path, len(df), df.attrs.get("source"))
-    return {"slots": len(df), "inserted": inserted, "snapshot": str(path)}
+    df = provider.fetch_live(now)  # raises on failure: never log fallback data
+    inserted = log_forecast(engine or db.get_engine(), forecast_rows(df, now))
+    log.info("logged %s of %d forecast slots", inserted, len(df))
+    return {"slots": len(df), "inserted": inserted}
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--snapshot", type=Path, default=DEFAULT_PATH)
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--require-db", action="store_true")
-    group.add_argument("--no-db", action="store_true")
-    args = parser.parse_args(argv)
+    argparse.ArgumentParser(description=__doc__.splitlines()[0]).parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    use_db = True if args.require_db else (False if args.no_db else None)
-    run(args.snapshot, use_db=use_db)
+    run()
     return 0
 
 

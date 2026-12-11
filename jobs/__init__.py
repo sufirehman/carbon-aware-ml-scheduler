@@ -1,1 +1,1 @@
-"""Scheduled jobs (run by GitHub Actions): forecast logger and grid snapshot."""
+"""Scheduled jobs (run by GitHub Actions): the forecast logger."""

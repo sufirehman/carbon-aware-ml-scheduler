@@ -36,7 +36,7 @@ class CleanWindow(BaseModel):
 
 
 class GridResponse(BaseModel):
-    """Also the shape of web/public/snapshot.json."""
+    """Also the shape of the web app's GET /api/snapshot."""
 
     region: str
     signal: str

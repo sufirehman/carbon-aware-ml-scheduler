@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 
 /** Provenance caption for the whole snapshot. */
 export function SnapshotSource({ view }: { view: GridView }) {
-  const updated = `updated ${fmtTime(view.snapshot.generated_at)} (${fmtAge(view.ageMs)})`;
+  const updated = `fetched ${fmtTime(view.fetchedAt)} (${fmtAge(view.ageMs)})`;
   return (
     <span className="flex flex-wrap items-center gap-2 text-sm text-ink-2">
       {view.stale ? <DataLabel kind="cached">{updated}</DataLabel> : <DataLabel kind="forecast">{updated}</DataLabel>}
@@ -44,7 +44,7 @@ function Loading({ height = 280 }: { height?: number }) {
 function SnapshotError({ error }: { error: string }) {
   return (
     <p className="rounded-xl border border-warn-line bg-warn-bg p-4 text-[15px] text-warn">
-      Grid snapshot unavailable ({error}). It is written every 30 minutes by the forecast logger.
+      Grid data unavailable ({error}).
     </p>
   );
 }
@@ -139,7 +139,7 @@ export function GridPageBody() {
         <Card className="gap-0 rounded-2xl p-7 ring-line">
           <h2 className="text-lg font-semibold text-ink">Generation mix</h2>
           <p className="mt-1 text-sm text-ink-2">
-            GB national, at {view ? fmtTime(view.snapshot.generated_at) : "–"} · NESO · share of generation
+            GB national · NESO · share of generation
           </p>
           {view?.snapshot.generation_mix ? (
             <ul className="mt-5 space-y-2.5">
@@ -157,7 +157,7 @@ export function GridPageBody() {
                 ))}
             </ul>
           ) : (
-            <p className="mt-5 text-[15px] text-ink-2">{view ? "Not available in this snapshot." : "Loading…"}</p>
+            <p className="mt-5 text-[15px] text-ink-2">{view ? "Not available: the forecast log does not store the generation mix yet." : "Loading…"}</p>
           )}
         </Card>
 
@@ -267,7 +267,7 @@ export function LandingGridCard() {
     <Card className="gap-0 rounded-2xl p-6 shadow-[0_12px_32px_-12px_rgba(11,18,32,0.12)] ring-line">
       <div className="flex items-center justify-between gap-3">
         <div className="text-[15px] font-semibold text-ink">GB grid · next 48 hours</div>
-        {view && <DataLabel kind={view.stale ? "cached" : "forecast"}>{fmtTime(view.snapshot.generated_at)}</DataLabel>}
+        {view && <DataLabel kind={view.stale ? "cached" : "forecast"}>{fmtTime(view.fetchedAt)}</DataLabel>}
       </div>
       {state.status === "error" ? (
         <div className="mt-4">

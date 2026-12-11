@@ -1,6 +1,6 @@
-"""Grid summary: the payload behind the API's /grid and the web app's snapshot.json.
+"""Grid summary: the payload behind the API's /grid.
 
-One function builds it, so the API and the scheduled snapshot can never disagree.
+The web app's /api/snapshot route (web/lib/server/snapshot.ts) returns the same shape.
 """
 from __future__ import annotations
 
