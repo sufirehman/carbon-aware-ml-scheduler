@@ -6,7 +6,7 @@ from typing import Optional
 import pandas as pd
 from fastapi import HTTPException
 
-from camltc.providers import NESOProvider, PostcodeNotFound
+from camltc.providers import ForecastUnavailable, NESOProvider, PostcodeNotFound
 
 
 def load_forecast(region_id: Optional[int] = None, postcode: Optional[str] = None) -> pd.DataFrame:
@@ -15,6 +15,8 @@ def load_forecast(region_id: Optional[int] = None, postcode: Optional[str] = Non
         return NESOProvider(region_id=region_id, postcode=postcode).get_forecast()
     except PostcodeNotFound as exc:
         raise HTTPException(status_code=404, detail=f"No NESO region for postcode {postcode!r}") from exc
+    except ForecastUnavailable as exc:  # NESO down and no cached forecast still covers now
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def load_generation_mix() -> Optional[dict]:

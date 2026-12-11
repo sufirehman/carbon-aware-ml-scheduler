@@ -32,7 +32,7 @@ class TTLCache:
         if hit is None:
             return None
         stored_at, _ = hit
-        if ttl is not None and time.time() - stored_at > ttl:
+        if ttl is not None and time.time() - stored_at >= ttl:
             return None
         return hit
 
@@ -48,26 +48,18 @@ class TTLCache:
 FORECAST_CACHE = TTLCache()
 
 
-def load_snapshot(now: Optional[pd.Timestamp] = None, path: Path = SNAPSHOT_PATH) -> pd.DataFrame:
-    """Load the bundled national forecast and shift it forward by whole days so it covers `now`.
+def load_snapshot(path: Path = SNAPSHOT_PATH) -> pd.DataFrame:
+    """Load the bundled national forecast with its real timestamps (never time-shifted).
 
-    Shifting by whole days keeps the time-of-day shape of the curve. The values are
-    old, so callers must label the result "cached".
+    Callers must drop past slots and label the result "cached". Once the snapshot is
+    older than its 48h horizon it has no future slots left, and there is no fallback.
     """
     from .neso import parse_national  # local import avoids a cycle
 
-    now = _utc(now)
     with open(path, encoding="utf-8") as f:
         payload = json.load(f)
 
     df = parse_national(payload)
-    first = df["from"].iloc[0]
-    days = max(0, int((now - first) // pd.Timedelta(days=1)))
-    shift = pd.Timedelta(days=days)
-    df["from"] = df["from"] + shift
-    df["to"] = df["to"] + shift
-    # Snapshot "actual" values belong to another day; treat every slot as forecast.
-    df["actual"] = float("nan")
     df.attrs["snapshot_captured_at"] = payload.get("captured_at", "unknown")
     return df
 

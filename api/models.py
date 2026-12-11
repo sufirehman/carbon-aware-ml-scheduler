@@ -55,6 +55,23 @@ class ForecastLog(Base):
     intensity_index: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
 
 
+class GenerationMix(Base):
+    """GB generation mix by fuel at each logger run (NESO /generation, national only)."""
+
+    __tablename__ = "generation_mix"
+    __table_args__ = (
+        UniqueConstraint("region", "fetched_at", "fuel", name="uq_generation_mix_fetch_fuel"),
+        Index("ix_generation_mix_region_fetched", "region", "fetched_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    provider: Mapped[str] = mapped_column(String(32), default="neso")
+    region: Mapped[str] = mapped_column(String(64))  # "national"
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    fuel: Mapped[str] = mapped_column(String(32))
+    percent: Mapped[float] = mapped_column(Float)
+
+
 class Hardware(Base):
     """Hardware library: vendor-rated board power, editable per user later."""
 

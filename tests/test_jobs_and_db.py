@@ -32,7 +32,7 @@ def upgrade(url):
 def test_migration_creates_tables_and_matches_models(sqlite_url):
     engine = upgrade(sqlite_url)
     tables = set(inspect(engine).get_table_names())
-    assert {"forecast_log", "jobs", "job_events", "hardware", "alembic_version"} <= tables
+    assert {"forecast_log", "generation_mix", "jobs", "job_events", "hardware", "alembic_version"} <= tables
     with engine.connect() as conn:
         watts = dict(conn.execute(text("select key, power_w from hardware")).fetchall())
         diff = compare_metadata(MigrationContext.configure(conn), Base.metadata)
@@ -48,20 +48,38 @@ class FakeProvider:
         self.df.attrs.update(source="live")
         return self.df
 
+    def get_generation_mix(self):
+        return {"wind": 50.0, "gas": 20.0}
+
 
 def test_logger_logs_once(sqlite_url):
     engine = upgrade(sqlite_url)
     provider = FakeProvider(make_forecast([200, 150, 100, 120]))
 
-    assert forecast_logger.run(now=NOW, provider=provider, engine=engine)["inserted"] == 4
+    first = forecast_logger.run(now=NOW, provider=provider, engine=engine)
+    assert (first["inserted"], first["mix_inserted"]) == (4, 2)
     # Same fetch time again: no duplicates.
-    assert forecast_logger.run(now=NOW, provider=provider, engine=engine)["inserted"] == 0
+    again = forecast_logger.run(now=NOW, provider=provider, engine=engine)
+    assert (again["inserted"], again["mix_inserted"]) == (0, 0)
 
     with engine.connect() as conn:
         rows = conn.execute(text("select lead_minutes, forecast from forecast_log order by slot_from")).fetchall()
     # NOW is 11:10; first slot started 11:00 (lead floored at 0), next at 11:30 (20 min).
     assert [r[0] for r in rows] == [0, 20, 50, 80]
     assert [r[1] for r in rows] == [200, 150, 100, 120]
+    with engine.connect() as conn:
+        mix = dict(conn.execute(text("select fuel, percent from generation_mix")).fetchall())
+    assert mix == {"wind": 50.0, "gas": 20.0}
+
+
+def test_logger_still_logs_forecast_when_mix_is_down(sqlite_url):
+    class NoMix(FakeProvider):
+        def get_generation_mix(self):
+            return None
+
+    engine = upgrade(sqlite_url)
+    out = forecast_logger.run(now=NOW, provider=NoMix(make_forecast([100, 90])), engine=engine)
+    assert (out["inserted"], out["mix_inserted"]) == (2, 0)
 
 
 def test_logger_writes_nothing_when_neso_is_down(sqlite_url):

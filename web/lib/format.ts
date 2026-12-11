@@ -12,6 +12,17 @@ const dayTimeFmt = new Intl.DateTimeFormat("en-GB", {
 export const fmtTime = (iso: string | number | Date) => timeFmt.format(new Date(iso));
 export const fmtDayTime = (iso: string | number | Date) => dayTimeFmt.format(new Date(iso));
 
+const dateTimeFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: TZ,
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+/** e.g. "Thu 11 Dec, 12:44" (UK time). */
+export const fmtDateTime = (iso: string | number | Date) => dateTimeFmt.format(new Date(iso));
+
 export function fmtAge(ms: number): string {
   const min = Math.max(0, Math.round(ms / 60000));
   if (min < 1) return "just now";

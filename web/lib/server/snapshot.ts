@@ -1,6 +1,6 @@
 import "server-only";
 
-import { neon } from "@neondatabase/serverless";
+import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import { cacheLife } from "next/cache";
 import type { GridResponse, Slot } from "@/lib/api";
 import { cleanestWindows, futureSlots, isoSeconds, slotValue } from "@/lib/grid-math";
@@ -9,9 +9,8 @@ import bundledFallback from "@/public/snapshot-fallback.json";
 
 const SIGNAL = "Average carbon intensity (NESO)";
 const REGION = "GB (national)";
-const DAY_MS = 24 * 3600_000;
 
-interface Row {
+interface ForecastRow {
   slot_from: string;
   slot_to: string;
   forecast: number | null;
@@ -20,7 +19,10 @@ interface Row {
   fetched_at: string;
 }
 
-function summarise(slots: Slot[], now: number, meta: Pick<GridResponse, "source" | "detail" | "fetched_at">): GridResponse {
+type Meta = Pick<GridResponse, "source" | "detail" | "fetched_at" | "generation_mix">;
+
+/** Timestamps are never shifted: only slots that have not ended yet are kept. */
+function summarise(slots: Slot[], now: number, meta: Meta): GridResponse {
   const future = futureSlots(slots, now);
   const first = future[0];
   const kind = first?.actual != null ? "actual" : "forecast";
@@ -32,25 +34,37 @@ function summarise(slots: Slot[], now: number, meta: Pick<GridResponse, "source"
     unit: "gCO2/kWh",
     current: first ? { from: first.from, to: first.to, intensity: slotValue(first), kind } : null,
     cleanest: cleanestWindows(future, now),
-    // Not stored in forecast_log; the Grid page shows "not available".
-    generation_mix: null,
     slots: future,
   };
+}
+
+const UTC = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
+
+/** Latest national generation mix (jobs/forecast_logger.py logs it with each forecast). */
+async function latestMix(sql: NeonQueryFunction<false, false>): Promise<Record<string, number> | null> {
+  try {
+    const rows = (await sql.query(
+      `SELECT fuel, percent FROM generation_mix
+       WHERE region = 'national'
+         AND fetched_at = (SELECT max(fetched_at) FROM generation_mix WHERE region = 'national')`,
+    )) as { fuel: string; percent: number }[];
+    return rows.length ? Object.fromEntries(rows.map((r) => [r.fuel, r.percent])) : null;
+  } catch {
+    return null; // the mix is secondary: serve the forecast without it
+  }
 }
 
 /** Latest national fw48h forecast from forecast_log (written every 30 min by jobs/forecast_logger.py). */
 async function fromDatabase(url: string, now: number): Promise<GridResponse | null> {
   const sql = neon(url);
-  const rows = (await sql`
-    SELECT to_char(slot_from AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS slot_from,
-           to_char(slot_to AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS slot_to,
-           forecast, actual, intensity_index,
-           to_char(fetched_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS fetched_at
-    FROM forecast_log
-    WHERE region = 'national'
-      AND fetched_at = (SELECT max(fetched_at) FROM forecast_log WHERE region = 'national')
-    ORDER BY slot_from
-  `) as Row[];
+  const rows = (await sql.query(
+    `SELECT ${UTC("slot_from")} AS slot_from, ${UTC("slot_to")} AS slot_to,
+            forecast, actual, intensity_index, ${UTC("fetched_at")} AS fetched_at
+     FROM forecast_log
+     WHERE region = 'national'
+       AND fetched_at = (SELECT max(fetched_at) FROM forecast_log WHERE region = 'national')
+     ORDER BY slot_from`,
+  )) as ForecastRow[];
   if (rows.length === 0) return null;
   const fetchedAt = rows[0].fetched_at;
   const slots: Slot[] = rows.map((r) => ({
@@ -64,30 +78,23 @@ async function fromDatabase(url: string, now: number): Promise<GridResponse | nu
     source: "live",
     fetched_at: fetchedAt,
     detail: `logged NESO forecast · fetched ${fetchedAt.slice(11, 16)} UTC`,
+    generation_mix: await latestMix(sql),
   });
 }
 
 /**
- * The bundled snapshot, shifted forward by whole days so it covers today (this keeps the
- * daily shape of the curve). The values are old, so it is always labelled "cached", and
- * fetched_at keeps the original capture time so the page shows its true age.
+ * The bundled snapshot with its real timestamps, labelled "cached". Once its 48 hours have
+ * passed it has no future slots and the pages say live data is unavailable.
  */
 function fromFallback(now: number, reason: string): GridResponse {
   const snap = bundledFallback as unknown as GridResponse;
-  const first = snap.slots.length ? Date.parse(snap.slots[0].from) : now;
-  const shift = Math.max(0, Math.floor((now - first) / DAY_MS)) * DAY_MS;
-  const slots: Slot[] = snap.slots.map((s) => ({
-    ...s,
-    from: isoSeconds(Date.parse(s.from) + shift),
-    to: isoSeconds(Date.parse(s.to) + shift),
-    actual: null, // actuals belong to the capture day
-  }));
   const captured = snap.fetched_at ?? snap.generated_at;
   console.warn(`snapshot: using bundled fallback (${reason})`);
-  return summarise(slots, now, {
+  return summarise(snap.slots, now, {
     source: "cached",
     fetched_at: captured,
-    detail: `cached · bundled snapshot captured ${captured.slice(0, 16).replace("T", " ")} UTC, re-timed to today`,
+    detail: `cached · bundled snapshot captured ${captured.slice(0, 16).replace("T", " ")} UTC`,
+    generation_mix: snap.generation_mix ?? null,
   });
 }
 
@@ -107,7 +114,12 @@ export async function loadSnapshot(): Promise<GridResponse> {
       return snap;
     }
     cacheLife("seconds");
-    return fromFallback(now, snap ? "latest logged forecast has no future slots" : "forecast_log is empty");
+    if (snap) {
+      // The logger has stopped for over 48h. This is still the newest forecast there is,
+      // so report its fetch time rather than the older bundled one.
+      return { ...snap, source: "cached", detail: `cached · last logged forecast ${snap.fetched_at}` };
+    }
+    return fromFallback(now, "forecast_log is empty");
   } catch (e) {
     cacheLife("seconds");
     // Never log the error object itself: driver errors can echo connection details.

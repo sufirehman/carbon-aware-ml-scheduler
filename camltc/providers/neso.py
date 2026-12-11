@@ -168,7 +168,10 @@ class NESOProvider:
         return df
 
     def fallback(self, now: Optional[pd.Timestamp] = None, reason: str = "") -> pd.DataFrame:
-        """Last good response for this region if it still has future slots, else the bundled snapshot."""
+        """Last good response for this region if it still has future slots, else the bundled snapshot.
+
+        Timestamps are never shifted. Raises ForecastUnavailable when neither has a future slot.
+        """
         now = _utc(now)
         stale = FORECAST_CACHE.get(self.cache_key, ttl=None)
         if stale is not None:
@@ -180,13 +183,16 @@ class NESOProvider:
                             detail=f"cached · last good fetch {at.strftime('%H:%M')} UTC")
                 df.attrs["fallback_reason"] = reason
                 return df
-        df = load_snapshot(now)
+        df = load_snapshot()
         captured = df.attrs.get("snapshot_captured_at", "unknown")
+        df = drop_past_slots(df, now)
+        if df.empty:
+            raise ForecastUnavailable(f"Live data unavailable — last forecast from {captured}")
         self._label(df, source="cached", fetched_at=None,
-                    detail=f"cached · bundled national snapshot ({captured}), re-timed to today")
+                    detail=f"cached · bundled national snapshot captured {captured}")
         df.attrs["region"] = "GB (national snapshot)"
         df.attrs["fallback_reason"] = reason
-        return drop_past_slots(df, now)
+        return df
 
     def get_forecast(self, now: Optional[pd.Timestamp] = None, allow_fallback: bool = True) -> pd.DataFrame:
         """Future slots only (to > now). Cached in memory for `ttl` seconds.

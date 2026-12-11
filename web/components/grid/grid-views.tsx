@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card";
 import { DataLabel } from "@/components/data-label";
 import { IntensityChart, type Highlight } from "@/components/charts/intensity-chart";
 import { cleanestWindow, slotValue, useGridSnapshot, type GridView } from "@/lib/snapshot";
-import { fmtAge, fmtDayTime, fmtDuration, fmtG, fmtTime } from "@/lib/format";
+import { fmtAge, fmtDateTime, fmtDayTime, fmtDuration, fmtG, fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /* ---------- shared bits ---------- */
@@ -34,6 +34,24 @@ function Trend({ view }: { view: GridView }) {
       <Icon className="size-4" aria-hidden />
       {word}
     </span>
+  );
+}
+
+/** Shown instead of a chart when no slot of the newest forecast is still ahead. Never time-shifted data. */
+export function LiveDataUnavailable({ view, height = 280 }: { view: GridView; height?: number }) {
+  return (
+    <div
+      role="status"
+      className="grid w-full place-items-center rounded-xl border border-warn-line bg-warn-bg p-6 text-center"
+      style={{ minHeight: height }}
+    >
+      <div>
+        <div className="text-lg font-semibold text-warn">Live data unavailable</div>
+        <div className="mt-1 text-[15px] text-warn">
+          Last forecast from <span className="num">{fmtDateTime(view.fetchedAt)}</span>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -91,7 +109,9 @@ export function GridPageBody() {
             {view && <SnapshotSource view={view} />}
           </div>
           <div className="mt-6">
-            {view ? (
+            {view && view.slots.length === 0 ? (
+              <LiveDataUnavailable view={view} height={320} />
+            ) : view ? (
               <IntensityChart
                 slots={view.slots}
                 now={view.now}
@@ -103,9 +123,12 @@ export function GridPageBody() {
               <Loading height={320} />
             )}
           </div>
-          <p className="mt-3 text-sm text-ink-2">
-            48-hour forecast of average carbon intensity. Dashed line: now. Shaded: cleanest 4h block in the next 24h. Hover for each half hour.
-          </p>
+          {view?.slots.length !== 0 && (
+            <p className="mt-3 text-sm text-ink-2">
+              48-hour forecast of average carbon intensity. Dashed line: now. Shaded: cleanest 4h block in the next 24h. Hover for
+              each half hour.
+            </p>
+          )}
         </Card>
 
         <Card className="gap-0 rounded-2xl p-7 ring-line">
@@ -138,8 +161,11 @@ export function GridPageBody() {
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="gap-0 rounded-2xl p-7 ring-line">
           <h2 className="text-lg font-semibold text-ink">Generation mix</h2>
-          <p className="mt-1 text-sm text-ink-2">
-            GB national · NESO · share of generation
+          <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-2">
+            <span>GB national · NESO · share of generation</span>
+            {view?.snapshot.generation_mix && (
+              <DataLabel kind={view.stale ? "cached" : "live"}>at {fmtDateTime(view.fetchedAt)}</DataLabel>
+            )}
           </p>
           {view?.snapshot.generation_mix ? (
             <ul className="mt-5 space-y-2.5">
@@ -157,7 +183,7 @@ export function GridPageBody() {
                 ))}
             </ul>
           ) : (
-            <p className="mt-5 text-[15px] text-ink-2">{view ? "Not available: the forecast log does not store the generation mix yet." : "Loading…"}</p>
+            <p className="mt-5 text-[15px] text-ink-2">{view ? "Not logged with this forecast." : "Loading…"}</p>
           )}
         </Card>
 
@@ -229,7 +255,9 @@ export function HomeGridCard() {
             </div>
           </div>
           <div className="mt-4">
-            {view ? (
+            {view && view.slots.length === 0 ? (
+              <LiveDataUnavailable view={view} height={220} />
+            ) : view ? (
               <IntensityChart
                 slots={view.slots}
                 now={view.now}
@@ -294,7 +322,9 @@ export function LandingGridCard() {
             )}
           </div>
           <div className="mt-4">
-            {view ? (
+            {view && view.slots.length === 0 ? (
+              <LiveDataUnavailable view={view} height={230} />
+            ) : view ? (
               <IntensityChart
                 slots={view.slots}
                 now={view.now}

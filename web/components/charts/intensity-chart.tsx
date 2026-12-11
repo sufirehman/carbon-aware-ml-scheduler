@@ -122,7 +122,8 @@ export function IntensityChart({
                 itemStyle: { color: BRAND_TINT },
                 label: {
                   show: !compact,
-                  position: "insideTop",
+                  position: "insideTopLeft",
+                  offset: [6, 4],
                   color: BRAND,
                   fontFamily: sans,
                   fontSize: 12,

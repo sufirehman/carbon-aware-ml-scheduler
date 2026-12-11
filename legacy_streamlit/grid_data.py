@@ -9,7 +9,7 @@ import inspect
 import pandas as pd
 import streamlit as st
 
-from camltc.providers import REGIONS, SIGNAL_LABEL, NESOProvider, PostcodeNotFound, drop_past_slots
+from camltc.providers import REGIONS, SIGNAL_LABEL, ForecastUnavailable, NESOProvider, PostcodeNotFound, drop_past_slots
 from camltc.rl_agent import RLScheduler
 from camltc.scheduler import CarbonScheduler, recommend_window
 
@@ -36,7 +36,11 @@ def load_forecast(region_id=None, postcode=None):
     except PostcodeNotFound:
         raise
     except Exception as exc:
-        df = NESOProvider(region_id=region_id, postcode=postcode).fallback(reason=str(exc))
+        try:
+            df = NESOProvider(region_id=region_id, postcode=postcode).fallback(reason=str(exc))
+        except ForecastUnavailable as unavailable:
+            st.error(str(unavailable))
+            st.stop()
         meta = dict(df.attrs)
     df = drop_past_slots(df)
     df.attrs.update(meta)

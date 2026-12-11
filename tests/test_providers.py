@@ -7,7 +7,7 @@ import requests
 from conftest import NOW
 
 from camltc.carbon_api import CarbonAPI
-from camltc.providers import NESOProvider, PostcodeNotFound, drop_past_slots, load_snapshot, neso
+from camltc.providers import ForecastUnavailable, NESOProvider, PostcodeNotFound, load_snapshot, neso
 
 
 def _national_payload(start, n=96, value=150):
@@ -118,11 +118,19 @@ def test_api_down_uses_last_good_fetch_first(monkeypatch):
     assert (df["to"] > later).all()
 
 
-def test_snapshot_is_retimed_to_cover_now():
-    far_future = pd.Timestamp("2031-06-01T09:40Z")
-    df = drop_past_slots(load_snapshot(far_future), far_future)
-    assert len(df) >= 48  # at least 24h ahead
-    assert df["from"].iloc[0] <= far_future < df["to"].iloc[0]
+def test_snapshot_keeps_real_timestamps():
+    df = load_snapshot()
+    assert df["from"].iloc[0] == pd.Timestamp("2026-12-11T11:00Z")  # as captured, never shifted
+
+
+def test_expired_snapshot_means_unavailable_not_shifted(monkeypatch):
+    def boom(*a, **k):
+        raise requests.ConnectionError("down")
+
+    monkeypatch.setattr(neso.requests, "get", boom)
+    monkeypatch.setattr(neso.time, "sleep", lambda s: None)
+    with pytest.raises(ForecastUnavailable, match="Live data unavailable — last forecast from"):
+        NESOProvider().get_forecast(now=pd.Timestamp("2031-06-01T09:40Z"))
 
 
 def test_carbon_api_24h_is_subset_of_48h(monkeypatch):
