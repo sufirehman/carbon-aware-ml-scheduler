@@ -10,6 +10,8 @@ except ImportError:
     from legacy_streamlit.core.experiment import run_experiment
 
 import streamlit as st
+
+from legacy_streamlit.banner import new_site_banner
 import pandas as pd
 import plotly.graph_objects as go
 
@@ -25,6 +27,7 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
+new_site_banner()
 
 st.markdown("""
 <style>

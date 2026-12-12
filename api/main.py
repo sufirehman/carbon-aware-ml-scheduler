@@ -19,7 +19,9 @@ app = FastAPI(
     description="Carbon-aware planning for ML compute. Signal: average carbon intensity (NESO), not marginal.",
 )
 
-_origins = os.environ.get("CORS_ORIGINS", "http://localhost:3000")
+# The live web app and local dev. CORS_ORIGINS (comma-separated) replaces this list.
+DEFAULT_CORS_ORIGINS = "https://carbon-aware-ml-scheduler.vercel.app,http://localhost:3000"
+_origins = os.environ.get("CORS_ORIGINS") or DEFAULT_CORS_ORIGINS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in _origins.split(",") if o.strip()],

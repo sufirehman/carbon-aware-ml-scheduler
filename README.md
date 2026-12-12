@@ -76,6 +76,30 @@ print(result.strategy)           # "rl" or "heuristic"
 print(result)                    # full formatted summary
 ```
 
+### Plan a job (run now vs best window vs split plan)
+
+`plan_job` is on `main` and in the next release; until then install from GitHub:
+
+```bash
+pip install "caml-tc @ git+https://github.com/sufirehman/carbon-aware-ml-scheduler"
+```
+
+```python
+from datetime import datetime, timedelta, timezone
+import camltc
+
+due = datetime.now(timezone.utc) + timedelta(hours=36)
+plan = camltc.plan_job(compute_hours=14, gpu="a100", gpu_count=4,
+                       interruptible=True, deadline=due, region_id=12)  # 12 = South England
+
+best = plan["options"][plan["recommended"]]
+print(best["segments"])            # when to run and when to pause (never past the deadline)
+print(best["savings_vs_run_now"])  # kgCO2e and £, always against starting now
+```
+
+Energy is estimated from rated board power; carbon is NESO average intensity (not marginal);
+cost uses Octopus Agile half-hourly prices where published.
+
 ### Urgency levels
 
 ```python
@@ -159,9 +183,11 @@ CarbonScheduler(duration_minutes=30, urgency="high").recommend()
 ## 🗂️ Repository layout
 
 ```text
-camltc/            pip package: NESO provider + cache, scheduler, RL agent, hardware profiles
-api/               FastAPI service (/health, /grid, /plan) + SQLAlchemy models and Alembic migrations
-web/               Next.js app (TypeScript, Tailwind, shadcn/ui, ECharts)
+camltc/            pip package: NESO (national, 14 regions, postcode) + Octopus Agile providers,
+                   grid analytics (best times, heatmap, error band), planner (DP split plans), hardware library
+api/               FastAPI service + SQLAlchemy models and Alembic migrations:
+                   /health, /grid, /grid/best-times, /grid/heatmap, /prices, /hardware, POST /plan
+web/               Next.js app (TypeScript, Tailwind, shadcn/ui, ECharts): landing, Grid, Plan a job
 jobs/              scheduled scripts: forecast logger (every 30 min, GitHub Actions)
 legacy_streamlit/  the original Streamlit demo, kept live until the web app matches it
 tests/             pytest for camltc/ and api/
@@ -178,6 +204,11 @@ python -m jobs.forecast_logger    # log one forecast to forecast_log
 python -m jobs.backfill --weeks 8      # one-off: 8 weeks of NESO history (heatmap + uncertainty band)
 cd web && npm install && npm run dev   # needs web/.env.local with DATABASE_URL for /api/snapshot
 ```
+
+Deployment: the web app is on Vercel (DATABASE_URL, CRON_SECRET). The Grid page reads Neon
+directly. The planner (Plan a job) calls the FastAPI service on Render (`render.yaml`, DATABASE_URL =
+Neon main), and the web app finds it through `NEXT_PUBLIC_API_URL`. Until that is set, Plan a job
+says the planner is not connected and offers the Python snippet instead.
 
 ---
 

@@ -4,6 +4,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 
 import streamlit as st
 
+from legacy_streamlit.banner import new_site_banner
+
 from camltc.scheduler import VOLATILITY_THRESHOLD
 from legacy_streamlit.grid_data import RL_DEFAULT_EPISODES, live_comparison, load_forecast, load_generation_mix
 
@@ -13,6 +15,7 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="collapsed"
 )
+new_site_banner()
 
 st.markdown("""
 <style>

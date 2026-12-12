@@ -1,5 +1,6 @@
 # Render Blueprint for the API (free web service, no Docker).
-# Set DATABASE_URL (Neon main branch) and CORS_ORIGINS (the Vercel URL) in the Render dashboard.
+# Set DATABASE_URL (Neon main branch) in the Render dashboard. CORS_ORIGINS defaults to the
+# Vercel site and localhost:3000; add preview URLs there (comma-separated) if you need them.
 services:
   - type: web
     name: caml-tc-api
@@ -14,4 +15,4 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: CORS_ORIGINS
-        sync: false
+        value: "https://carbon-aware-ml-scheduler.vercel.app,http://localhost:3000"
