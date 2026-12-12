@@ -11,6 +11,7 @@ import { api, ApiError, type HardwareResponse, type PlanOption, type PlanRespons
 import {
   errorText,
   formFromQuery,
+  INSTALL_PLAN_JOB,
   fromLocalInput,
   queryFromForm,
   requestFromForm,
@@ -536,7 +537,7 @@ function PlanActions({ form, plan }: { form: PlanForm; plan?: PlanResponse }) {
         <Card className="min-w-0 gap-0 rounded-2xl p-5 ring-line sm:p-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="text-lg font-semibold text-ink">The same plan from Python</h3>
-            <span className="font-mono text-sm text-ink-2">pip install camltc</span>
+            <code className="font-mono text-sm break-all text-ink-2">{INSTALL_PLAN_JOB}</code>
           </div>
           <pre className="mt-4 overflow-x-auto rounded-lg border border-line bg-page p-4 font-mono text-[14px] leading-relaxed text-ink">
             <code>{code}</code>

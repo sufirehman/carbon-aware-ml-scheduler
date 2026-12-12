@@ -108,6 +108,9 @@ export function requestFromForm(f: PlanForm): PlanRequest {
   };
 }
 
+/** plan_job is newer than the latest PyPI release (0.1.8), so snippets install from GitHub for now. */
+export const INSTALL_PLAN_JOB = 'pip install "caml-tc @ git+https://github.com/sufirehman/carbon-aware-ml-scheduler"';
+
 const py = (v: string | number | boolean) => (typeof v === "boolean" ? (v ? "True" : "False") : typeof v === "string" ? JSON.stringify(v) : String(v));
 
 /** The same plan from Python (camltc.plan_job), for "Copy code". */

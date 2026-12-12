@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { LandingGridCard } from "@/components/grid/grid-views";
 import { CopyCommand } from "@/components/copy-command";
+import { INSTALL_PLAN_JOB } from "@/lib/plan-form";
 
 const WORKS_WITH = ["PyTorch", "Any Python script", "CodeCarbon", "NESO Carbon Intensity API"];
 
@@ -12,10 +13,85 @@ const STEPS = [
   { n: "04", tag: "Account", title: "Prove what you saved", body: "Every run in a ledger: kWh, kgCO₂e and £, against running it immediately. Export for papers and reports." },
 ];
 
-const SNIPPET = `from camltc import CarbonScheduler
+const SNIPPET = `from datetime import datetime, timedelta, timezone
+import camltc
 
-plan = CarbonScheduler(duration_minutes=240, power_kw=1.8).recommend()
-print(plan.best_window, plan.carbon_saving_pct)  # % saved vs running now`;
+# A pausable 14h job on 4 A100s in South England, due in 36 hours
+due = datetime.now(timezone.utc) + timedelta(hours=36)
+plan = camltc.plan_job(compute_hours=14, gpu="a100", gpu_count=4,
+                       interruptible=True, deadline=due, region_id=12)
+
+best = plan["options"][plan["recommended"]]
+print(best["segments"])            # when to run, and when to pause
+print(best["savings_vs_run_now"])  # kgCO2e and £, against starting now`;
+
+const FEATURES = [
+  {
+    title: "Pauses when the grid gets dirty",
+    body: "Long runs are split across the cleanest slots before your deadline, resuming from checkpoints. The split plan is live on Plan a job.",
+    status: "Plan: live",
+    visual: "split",
+  },
+  {
+    title: "Knows if the whole run stays clean",
+    body: "Not just a good start time: the chance the run's average stays under your limit, from forecast error measured by lead time.",
+    status: "Coming in Phase 2",
+    visual: "confidence",
+  },
+  {
+    title: "Every run, accounted for",
+    body: "Measured GPU power, carbon and cost for every run, against running it immediately. Ready for a paper, a grant report or your manager.",
+    status: "Coming in Phase 3",
+    visual: "ledger",
+  },
+] as const;
+
+/** A schematic, not data: no numbers, so nothing to mistake for a result. */
+function FeatureVisual({ kind }: { kind: (typeof FEATURES)[number]["visual"] }) {
+  if (kind === "split")
+    return (
+      <div aria-hidden>
+        <div className="flex h-9 gap-0.5 overflow-hidden rounded-lg">
+          <span className="w-[22%] bg-brand" />
+          <span className="w-[14%] bg-line" />
+          <span className="w-[28%] bg-brand" />
+          <span className="w-[20%] bg-line" />
+          <span className="w-[16%] bg-brand" />
+        </div>
+        <div className="mt-2.5 flex gap-5 font-mono text-[13px] text-ink-2">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-2.5 rounded-sm bg-brand" /> running
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-2.5 rounded-sm bg-line" /> paused
+          </span>
+        </div>
+      </div>
+    );
+  if (kind === "confidence")
+    return (
+      <div aria-hidden className="space-y-2.5">
+        <div className="h-3 rounded-full bg-line" />
+        <div className="font-mono text-[13px] text-ink-2">chance of staying under your limit · measured, not guessed</div>
+      </div>
+    );
+  return (
+    <div aria-hidden className="overflow-hidden rounded-lg border border-line bg-surface font-mono text-[13px] text-ink-2">
+      <div className="grid grid-cols-3 border-b border-line px-3 py-2">
+        <span>job</span>
+        <span className="text-right">kgCO₂e</span>
+        <span className="text-right">vs now</span>
+      </div>
+      {[0, 1].map((i) => (
+        <div key={i} className="grid grid-cols-3 items-center px-3 py-2.5">
+          <span className="h-2 w-16 rounded bg-line" />
+          <span className="ml-auto h-2 w-8 rounded bg-line" />
+          <span className="ml-auto h-2 w-8 rounded bg-brand-line" />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export default function LandingPage() {
   return (
@@ -78,15 +154,34 @@ export default function LandingPage() {
         </div>
       </section>
 
+      {/* Features */}
+      <section className="mx-auto max-w-7xl px-6 pb-20 lg:px-10">
+        <div className="grid gap-5 lg:grid-cols-3">
+          {FEATURES.map((f) => (
+            <div key={f.title} className="flex flex-col rounded-2xl border border-line bg-page p-7">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <h3 className="text-xl font-semibold text-ink">{f.title}</h3>
+              </div>
+              <span className="mt-2 w-fit rounded-md border border-line bg-surface px-2 py-0.5 font-mono text-[13px] text-ink-2">{f.status}</span>
+              <p className="mt-3 text-[15px] leading-relaxed text-ink-2">{f.body}</p>
+              <div className="mt-auto pt-6">
+                <FeatureVisual kind={f.visual} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
       {/* Developers */}
       <section className="mx-auto grid max-w-7xl items-center gap-10 px-6 pb-20 lg:grid-cols-[1fr_minmax(0,720px)] lg:px-10">
         <div>
           <div className="font-mono text-[13px] tracking-widest text-brand uppercase">For developers</div>
-          <h2 className="mt-3 text-4xl leading-tight font-bold tracking-tight text-ink">A few lines in your training script.</h2>
+          <h2 className="mt-3 text-4xl leading-tight font-bold tracking-tight text-ink">Plan from Python before you start.</h2>
           <p className="mt-4 text-lg leading-relaxed text-ink-2">
-            Ask for the cleanest window before you start. Pause-and-resume callbacks for Lightning, Hugging Face and
-            Keras are on the roadmap.
+            The same planner as Plan a job: run now, best window and split plan, with kWh, CO₂ and £ against starting
+            now. Pause-and-resume callbacks for Lightning, Hugging Face and Keras follow in Phase 2.
           </p>
+          <p className="mt-4 font-mono text-[13px] break-all text-ink-2">{INSTALL_PLAN_JOB}</p>
           <Link href="/docs" className="mt-5 inline-block text-[15px] font-semibold text-brand hover:underline">
             Read the quickstart →
           </Link>
@@ -101,9 +196,12 @@ export default function LandingPage() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-6 px-6 py-14 lg:px-10">
           <div>
             <h2 className="text-3xl font-bold tracking-tight text-ink">See what your past runs would have saved.</h2>
-            <p className="mt-2 text-lg text-ink-2">Drop in a CodeCarbon emissions.csv. Free, no account. Coming soon.</p>
+            <p className="mt-2 text-lg text-ink-2">Drop in a CodeCarbon emissions.csv. Free, no account, nothing leaves your browser.</p>
           </div>
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
+            <Button disabled className="h-12 px-6 text-base" title="Coming soon">
+              Upload emissions.csv · coming soon
+            </Button>
             <Button asChild variant="outline" className="h-12 px-6 text-base">
               <Link href="/pricing">See pricing</Link>
             </Button>

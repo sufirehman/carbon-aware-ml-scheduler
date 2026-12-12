@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { ArrowDown, ArrowRight, ArrowUp } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { DataLabel } from "@/components/data-label";
-import { IntensityChart, type Highlight } from "@/components/charts/intensity-chart";
+import { ChartLegend, IntensityChart, type Highlight } from "@/components/charts/intensity-chart";
 import { cleanestWindow, slotValue, useGridSnapshot, type GridView } from "@/lib/snapshot";
 import { fmtAge, fmtDateTime, fmtDayTime, fmtDuration, fmtG, fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -190,6 +190,7 @@ export function LandingGridCard() {
                 slots={view.slots}
                 now={view.now}
                 highlight={highlight}
+                band={view.snapshot.band}
                 compact
                 height={230}
                 ariaLabel="GB carbon intensity forecast for the next 48 hours"
@@ -198,7 +199,14 @@ export function LandingGridCard() {
               <Loading height={230} />
             )}
           </div>
-          <p className="mt-2 text-[13px] text-ink-2">Average intensity (NESO) · shaded: cleanest 4h window</p>
+          {view && view.slots.length > 0 && (
+            <div className="mt-3">
+              <ChartLegend band={!!view.snapshot.band} clean="Cleanest 4h, next 24h" />
+            </div>
+          )}
+          <p className="mt-2 text-[13px] text-ink-2">
+            Average intensity (NESO), not marginal{view?.snapshot.band ? ` · band: estimated from ${view.snapshot.band.weeks} weeks of forecast error` : ""}
+          </p>
         </>
       )}
     </Card>
