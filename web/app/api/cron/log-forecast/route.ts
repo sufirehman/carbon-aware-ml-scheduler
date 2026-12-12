@@ -1,23 +1,57 @@
 import { timingSafeEqual } from "node:crypto";
-import { logForecast, NesoUnavailable } from "@/lib/server/forecast-log";
+import { after } from "next/server";
+import { logForecast, NesoUnavailable, type LogResult } from "@/lib/server/forecast-log";
 
 /**
- * POST /api/cron/log-forecast: log the live NESO 48h forecast and generation mix to Neon.
- * Called every 30 min by an external scheduler (cron-job.org); GitHub Actions is the backup.
+ * POST /api/cron/log-forecast: log the live NESO 48h forecast (national, then the 14 regions,
+ * mix and history top-up) to Neon. Called every 30 min by cron-job.org (30 s timeout); GitHub
+ * Actions is the backup.
  *
  * Auth: `Authorization: Bearer <CRON_SECRET>`. With CRON_SECRET unset the endpoint refuses
- * every request. `?force=1` logs even if a fetch was logged in the last 20 minutes.
+ * every request.
  *
- * 200 logged | 200 skipped | 401 bad secret | 502 NESO down (nothing written)
- * 503 not configured | 500 database error
+ * By default it answers 202 straight after auth and logs after the response (Next's after(),
+ * i.e. Vercel's waitUntil), so a slow NESO or a cold database never times the caller out.
+ * Each step's duration and outcome goes to the Vercel logs as a `log-forecast` line.
+ *   ?force=1  log even if a national fetch was logged in the last 20 minutes
+ *   ?wait=1   run synchronously and return the result (manual checks; may take tens of seconds)
+ *
+ * 202 accepted | with ?wait=1: 200 logged / 200 skipped / 502 NESO down (nothing written) /
+ * 500 database error | 401 bad secret | 503 not configured
  */
-export const maxDuration = 30;
+// Covers the work done after the response too: national (worst ~26 s) + secondary (~17 s).
+export const maxDuration = 60;
 
 function authorised(request: Request, secret: string): boolean {
   const header = request.headers.get("authorization") ?? "";
   const given = Buffer.from(header);
   const expected = Buffer.from(`Bearer ${secret}`);
   return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+const log = (msg: string) => console.log(`log-forecast ${msg}`);
+
+/** Run the logger, logging each step; never throws. Errors are reduced to safe text. */
+async function run(databaseUrl: string, force: boolean): Promise<{ status: number; body: LogResult | { status: "failed"; error: string } }> {
+  const t0 = performance.now();
+  try {
+    const result = await logForecast(databaseUrl, {
+      force,
+      onStep: (step, ms, outcome) => log(`step=${step} ms=${ms} ${outcome}`),
+    });
+    log(`done status=${result.status} total_ms=${result.timings_ms.total}`);
+    return { status: 200, body: result };
+  } catch (e) {
+    const ms = Math.round(performance.now() - t0);
+    if (e instanceof NesoUnavailable) {
+      log(`done status=failed reason=neso total_ms=${ms}`);
+      return { status: 502, body: { status: "failed", error: e.message } };
+    }
+    // Driver errors can echo connection details: log and return only the error type.
+    const kind = e instanceof Error ? e.name : "error";
+    console.error(`log-forecast done status=failed reason=database (${kind}) total_ms=${ms}`);
+    return { status: 500, body: { status: "failed", error: `database error (${kind})` } };
+  }
 }
 
 export async function POST(request: Request) {
@@ -30,16 +64,17 @@ export async function POST(request: Request) {
     return Response.json({ error: "unauthorised" }, { status: 401 });
   }
 
-  const force = new URL(request.url).searchParams.get("force") === "1";
-  try {
-    return Response.json(await logForecast(databaseUrl, { force }));
-  } catch (e) {
-    if (e instanceof NesoUnavailable) {
-      return Response.json({ status: "failed", error: e.message }, { status: 502 });
-    }
-    // Driver errors can echo connection details: log and return only the error type.
-    const kind = e instanceof Error ? e.name : "error";
-    console.error(`log-forecast: database error (${kind})`);
-    return Response.json({ status: "failed", error: `database error (${kind})` }, { status: 500 });
+  const params = new URL(request.url).searchParams;
+  const force = params.get("force") === "1";
+  if (params.get("wait") === "1") {
+    const { status, body } = await run(databaseUrl, force);
+    return Response.json(body, { status });
   }
+
+  log(`accepted force=${force}`);
+  after(() => run(databaseUrl, force));
+  return Response.json(
+    { status: "accepted", force, detail: "logging runs after this response; each step is in the Vercel logs (log-forecast)" },
+    { status: 202 },
+  );
 }

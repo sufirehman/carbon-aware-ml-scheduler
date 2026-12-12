@@ -5,6 +5,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+// after() needs a live Next request scope; capture the background task instead and run it by hand.
+const background = vi.hoisted(() => [] as (() => unknown)[]);
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: (task: () => unknown) => void background.push(task),
+}));
 
 import { POST } from "./route";
 
@@ -92,7 +98,10 @@ function fakeServices(opts: FakeOptions = {}) {
 
 const post = (headers: Record<string, string> = {}, query = "") =>
   POST(new Request(`https://caml-tc.example/api/cron/log-forecast${query}`, { method: "POST", headers }));
-const authed = (query = "") => post({ authorization: `Bearer ${SECRET}` }, query);
+/** Synchronous run (?wait=1), so a test sees the result in the response. */
+const authed = (query = "") => post({ authorization: `Bearer ${SECRET}` }, query ? `${query}&wait=1` : "?wait=1");
+/** The default, as cron-job.org calls it: 202 now, logging after the response. */
+const scheduled = (query = "") => post({ authorization: `Bearer ${SECRET}` }, query);
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -100,6 +109,8 @@ beforeEach(() => {
   vi.stubEnv("CRON_SECRET", SECRET);
   vi.stubEnv("DATABASE_URL", DB_URL);
   vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  background.length = 0;
 });
 
 afterEach(() => {
@@ -147,6 +158,7 @@ describe("logging", () => {
       regional_mix_inserted: 2,
       history_written: 4, // 2 national + 2 regional slots inside the 24h window
       pruned: { forecast: 2, mix: 1 },
+      timings_ms: expect.objectContaining({ guard: expect.any(Number), national: expect.any(Number), total: expect.any(Number) }),
     });
 
     const forecast = queries.find((q) => q.query.startsWith("INSERT INTO forecast_log") && q.params[1] === "national" && q.params[0] === "neso")!;
@@ -259,4 +271,64 @@ describe("logging", () => {
     expect(await res.json()).toMatchObject({ status: "logged", inserted: 3, mix_inserted: 0, mix_error: expect.any(String) });
     expect(queries.some((q) => q.query.startsWith("INSERT INTO generation_mix") && q.params[1] === "national")).toBe(false);
   }, 15_000);
+});
+
+describe("responds before logging (cron-job.org times out at 30 s)", () => {
+  const logLines = () => (console.log as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0]));
+
+  it("answers 202 straight after auth, before touching NESO or Neon", async () => {
+    const { calls } = fakeServices();
+    const res = await scheduled();
+    expect(res.status).toBe(202);
+    expect(await res.json()).toMatchObject({ status: "accepted", force: false });
+    expect(calls).toHaveLength(0); // nothing ran yet: the response does not wait for any of it
+    expect(background).toHaveLength(1);
+  });
+
+  it("does the logging after the response: national first, then the rest", async () => {
+    const { queries } = fakeServices();
+    await scheduled();
+    await background[0]();
+    const inserts = queries.filter((q) => q.query.startsWith("INSERT INTO forecast_log"));
+    expect(inserts[0].params.slice(0, 2)).toEqual(["neso", "national"]); // step 1 before any regional/history row
+    expect(inserts.length).toBeGreaterThan(1);
+  });
+
+  it("logs every step with its duration, then the total", async () => {
+    fakeServices();
+    await scheduled();
+    await background[0]();
+    const lines = logLines();
+    for (const step of ["guard", "national", "mix", "regional", "history", "prune"]) {
+      expect(lines.some((l) => new RegExp(`^log-forecast step=${step} ms=\\d+ `).test(l)), step).toBe(true);
+    }
+    expect(lines.find((l) => l.includes("step=national"))).toMatch(/ok \(3 slots, 3 inserted\)/);
+    expect(lines.at(-1)).toMatch(/^log-forecast done status=logged total_ms=\d+$/);
+  });
+
+  it("keeps the 20-minute guard in the background run", async () => {
+    const { queries } = fakeServices({ recent: "2026-12-12T09:00:00Z" });
+    expect((await scheduled()).status).toBe(202);
+    await background[0]();
+    expect(queries.some((q) => q.query.startsWith("INSERT"))).toBe(false);
+    expect(logLines().some((l) => /step=guard ms=\d+ skip \(last 2026-12-12T09:00:00Z\)/.test(l))).toBe(true);
+    expect(logLines().at(-1)).toMatch(/done status=skipped/);
+  });
+
+  it("a failure after the response is logged, never thrown", async () => {
+    const { queries } = fakeServices({ nesoDown: true });
+    await scheduled();
+    await expect(Promise.resolve(background[0]())).resolves.toBeDefined();
+    expect(queries.some((q) => q.query.startsWith("INSERT"))).toBe(false);
+    expect(logLines().some((l) => /step=national ms=\d+ failed \(NesoUnavailable\)/.test(l))).toBe(true);
+    expect(logLines().at(-1)).toMatch(/done status=failed reason=neso/);
+  }, 15_000);
+
+  it("never logs the database URL", async () => {
+    fakeServices();
+    await scheduled();
+    await background[0]();
+    const all = [...logLines(), ...(console.error as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0]))];
+    expect(all.some((l) => l.includes("pass@") || l.includes("neon.tech"))).toBe(false);
+  });
 });

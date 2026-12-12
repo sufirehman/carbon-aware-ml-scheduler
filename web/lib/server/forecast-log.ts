@@ -24,11 +24,17 @@ export const HISTORY_PROVIDER = "neso-history";
 /** NESO's 14 DNO regions (ids 15-18 in its responses are country aggregates). */
 export const REGION_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 export const regionKey = (id: number | null) => (id === null ? REGION : `region:${id}`);
-const TIMEOUT_MS = 10_000;
+// Time budget (the route's maxDuration is 60 s). National must fit even when NESO is slow:
+// 3 attempts x 8 s + backoff ~ 25.5 s worst case. Secondary fetches run in parallel after it:
+// 2 attempts x 8 s ~ 16.5 s. Guard, inserts and pruning are well under a second each when warm.
+const TIMEOUT_MS = 8_000;
 const RETRIES = 2;
+const SECONDARY_RETRIES = 1;
 const BACKOFF_MS = 500;
 
-export class NesoUnavailable extends Error {}
+export class NesoUnavailable extends Error {
+  override name = "NesoUnavailable";
+}
 
 type Sql = NeonQueryFunction<false, false>;
 
@@ -40,8 +46,11 @@ export interface ForecastSlot {
   index: string | null;
 }
 
+/** Milliseconds per step, plus the whole run. */
+export type Timings = Partial<Record<"guard" | "national" | "mix" | "regional" | "history" | "prune" | "secondary", number>> & { total: number };
+
 export type LogResult =
-  | { status: "skipped"; reason: string; last_fetched_at: string }
+  | { status: "skipped"; reason: string; last_fetched_at: string; timings_ms: Timings }
   | {
       status: "logged";
       fetched_at: string;
@@ -56,6 +65,7 @@ export type LogResult =
       history_written: number;
       history_error?: string;
       pruned: { forecast: number; mix: number };
+      timings_ms: Timings;
     };
 
 type NesoSlot = { from: string; to: string; intensity: { forecast?: number | null; actual?: number | null; index?: string | null } };
@@ -69,9 +79,9 @@ export function floorToMinute(ms: number): Date {
 }
 
 /** GET JSON with a timeout and exponential-backoff retries (as camltc.providers.neso.get_json). */
-async function getJson(url: string): Promise<unknown> {
+async function getJson(url: string, retries = RETRIES): Promise<unknown> {
   let last: unknown;
-  for (let attempt = 0; attempt <= RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const res = await fetch(url, {
         headers: { Accept: "application/json" },
@@ -82,7 +92,7 @@ async function getJson(url: string): Promise<unknown> {
       return await res.json();
     } catch (e) {
       last = e;
-      if (attempt < RETRIES) await new Promise((r) => setTimeout(r, BACKOFF_MS * 2 ** attempt));
+      if (attempt < retries) await new Promise((r) => setTimeout(r, BACKOFF_MS * 2 ** attempt));
     }
   }
   throw new NesoUnavailable(`Carbon Intensity API unavailable: ${last instanceof Error ? last.message : String(last)}`);
@@ -104,8 +114,8 @@ export async function fetchForecast(fetchedAt: Date): Promise<ForecastSlot[]> {
 }
 
 /** National half-hours starting in [start, end): forecast and actual. */
-export async function fetchNationalHistory(start: Date, end: Date): Promise<ForecastSlot[]> {
-  const payload = (await getJson(`${NESO_BASE}/intensity/${nesoMinute(start)}/${nesoMinute(end)}`)) as { data?: NesoSlot[] };
+export async function fetchNationalHistory(start: Date, end: Date, retries = RETRIES): Promise<ForecastSlot[]> {
+  const payload = (await getJson(`${NESO_BASE}/intensity/${nesoMinute(start)}/${nesoMinute(end)}`, retries)) as { data?: NesoSlot[] };
   return (payload.data ?? []).map((d) => toSlot(d.from, d.to, d.intensity)).filter((s) => inWindow(s, start, end));
 }
 
@@ -128,13 +138,13 @@ export function parseAllRegions(payload: { data?: { from: string; to: string; re
   return { slots, mixes };
 }
 
-export async function fetchAllRegions(fetchedAt: Date) {
-  return parseAllRegions((await getJson(`${NESO_BASE}/regional/intensity/${nesoMinute(fetchedAt)}/fw48h`)) as never);
+export async function fetchAllRegions(fetchedAt: Date, retries = RETRIES) {
+  return parseAllRegions((await getJson(`${NESO_BASE}/regional/intensity/${nesoMinute(fetchedAt)}/fw48h`, retries)) as never);
 }
 
-export async function fetchRegionalHistory(start: Date, end: Date) {
+export async function fetchRegionalHistory(start: Date, end: Date, retries = RETRIES) {
   const { slots } = parseAllRegions(
-    (await getJson(`${NESO_BASE}/regional/intensity/${nesoMinute(start)}/${nesoMinute(end)}`)) as never,
+    (await getJson(`${NESO_BASE}/regional/intensity/${nesoMinute(start)}/${nesoMinute(end)}`, retries)) as never,
   );
   for (const [id, list] of slots) slots.set(id, list.filter((s) => inWindow(s, start, end)));
   return slots;
@@ -145,8 +155,8 @@ const inWindow = (s: ForecastSlot, start: Date, end: Date) => {
   return t >= start.getTime() && t < end.getTime();
 };
 
-export async function fetchGenerationMix(): Promise<Record<string, number>> {
-  const payload = (await getJson(`${NESO_BASE}/generation`)) as {
+export async function fetchGenerationMix(retries = RETRIES): Promise<Record<string, number>> {
+  const payload = (await getJson(`${NESO_BASE}/generation`, retries)) as {
     data?: { generationmix?: { fuel: string; perc: number }[] };
   };
   const mix = payload.data?.generationmix ?? [];
@@ -250,52 +260,118 @@ async function pruneRegional(sql: Sql, fetchedAt: Date): Promise<{ forecast: num
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** One logging run. `force` ignores the recent-fetch check (manual runs). */
-export async function logForecast(databaseUrl: string, opts: { force?: boolean; now?: number } = {}): Promise<LogResult> {
+export type StepName = "guard" | "national" | "mix" | "regional" | "history" | "prune" | "secondary";
+/** Called as each step finishes (the route logs it), so a run cut short still shows how far it got. */
+export type OnStep = (step: StepName, ms: number, outcome: string) => void;
+
+export interface LogOptions {
+  force?: boolean;
+  now?: number;
+  onStep?: OnStep;
+}
+
+/** Time a step; report it whether it succeeds or fails, then pass the result or error on. */
+async function step<T>(name: StepName, timings: Partial<Record<StepName, number>>, onStep: OnStep | undefined,
+  work: () => Promise<T>, describe: (v: T) => string = () => "ok"): Promise<T> {
+  const t0 = performance.now();
+  try {
+    const v = await work();
+    timings[name] = Math.round(performance.now() - t0);
+    onStep?.(name, timings[name]!, describe(v));
+    return v;
+  } catch (e) {
+    timings[name] = Math.round(performance.now() - t0);
+    onStep?.(name, timings[name]!, `failed (${e instanceof Error ? e.name : "error"})`);
+    throw e;
+  }
+}
+
+/**
+ * One logging run, in two steps. Step 1 (must succeed): the 20-minute guard, then the national
+ * forecast. Step 2 (only after step 1; each part fails on its own): national mix, the 14 regions,
+ * the 24h history top-up, then pruning old regional rows. `force` skips the guard (manual runs).
+ */
+export async function logForecast(databaseUrl: string, opts: LogOptions = {}): Promise<LogResult> {
   // no-store: never let Next's fetch cache serve or store a query (see snapshot.test.ts).
   const sql = neon(databaseUrl, { fetchOptions: { cache: "no-store" } });
   const fetchedAt = floorToMinute(opts.now ?? Date.now());
+  const started = performance.now();
+  const timings: Partial<Record<StepName, number>> = {};
+  const onStep = opts.onStep;
 
   if (!opts.force) {
-    const last = await recentFetch(sql, fetchedAt);
+    const last = await step("guard", timings, onStep, () => recentFetch(sql, fetchedAt), (v) => (v ? `skip (last ${v})` : "clear"));
     if (last) {
-      return { status: "skipped", reason: `a national forecast was logged in the last ${RECENT_MINUTES} min`, last_fetched_at: last };
+      return {
+        status: "skipped",
+        reason: `a national forecast was logged in the last ${RECENT_MINUTES} min`,
+        last_fetched_at: last,
+        timings_ms: { ...timings, total: Math.round(performance.now() - started) },
+      };
     }
   }
 
-  const slots = await fetchForecast(fetchedAt); // throws NesoUnavailable: nothing is written
-  const inserted = await insertForecast(sql, slots, fetchedAt);
+  // Step 1: national. Throws NesoUnavailable (nothing written) or a database error.
+  const { slots, inserted } = await step(
+    "national",
+    timings,
+    onStep,
+    async () => {
+      const list = await fetchForecast(fetchedAt);
+      return { slots: list, inserted: await insertForecast(sql, list, fetchedAt) };
+    },
+    (v) => `ok (${v.slots.length} slots, ${v.inserted} inserted)`,
+  );
 
-  // Everything below is secondary: each part fails on its own without undoing the forecast.
+  // Step 2: secondary, in parallel; each part fails on its own without undoing step 1.
+  const t2 = performance.now();
   const historyStart = new Date(Math.floor((fetchedAt.getTime() - HISTORY_TOPUP_HOURS * 3_600_000) / 1_800_000) * 1_800_000);
-  const [mix, regions, natHist, regHist] = await Promise.allSettled([
-    fetchGenerationMix().then((m) => insertMix(sql, m, fetchedAt)),
-    fetchAllRegions(fetchedAt).then(async ({ slots: bySlot, mixes }) => ({
-      regions: bySlot.size,
-      inserted: await insertForecastRows(
-        sql,
-        [...bySlot].flatMap(([id, list]) => list.map((s) => ({ region: regionKey(id), s }))),
-        fetchedAt,
-      ),
-      mixInserted: await insertMixRows(sql, [...mixes].map(([id, m]) => ({ region: regionKey(id), mix: m })), fetchedAt),
-    })),
-    fetchNationalHistory(historyStart, fetchedAt).then((list) =>
-      upsertHistory(sql, list.map((s) => ({ region: REGION, s })), fetchedAt),
+  const [mix, regions, history] = await Promise.allSettled([
+    step("mix", timings, onStep, () => fetchGenerationMix(SECONDARY_RETRIES).then((m) => insertMix(sql, m, fetchedAt)), (n) => `ok (${n} rows)`),
+    step(
+      "regional",
+      timings,
+      onStep,
+      () =>
+        fetchAllRegions(fetchedAt, SECONDARY_RETRIES).then(async ({ slots: bySlot, mixes }) => ({
+          regions: bySlot.size,
+          inserted: await insertForecastRows(
+            sql,
+            [...bySlot].flatMap(([id, list]) => list.map((s) => ({ region: regionKey(id), s }))),
+            fetchedAt,
+          ),
+          mixInserted: await insertMixRows(sql, [...mixes].map(([id, m]) => ({ region: regionKey(id), mix: m })), fetchedAt),
+        })),
+      (v) => `ok (${v.regions} regions, ${v.inserted} rows)`,
     ),
-    fetchRegionalHistory(historyStart, fetchedAt).then((bySlot) =>
-      upsertHistory(sql, [...bySlot].flatMap(([id, list]) => list.map((s) => ({ region: regionKey(id), s }))), fetchedAt),
+    step(
+      "history",
+      timings,
+      onStep,
+      () =>
+        Promise.allSettled([
+          fetchNationalHistory(historyStart, fetchedAt, SECONDARY_RETRIES).then((list) =>
+            upsertHistory(sql, list.map((s) => ({ region: REGION, s })), fetchedAt),
+          ),
+          fetchRegionalHistory(historyStart, fetchedAt, SECONDARY_RETRIES).then((bySlot) =>
+            upsertHistory(sql, [...bySlot].flatMap(([id, list]) => list.map((s) => ({ region: regionKey(id), s }))), fetchedAt),
+          ),
+        ]),
+      (r) => `ok (${r.filter((x) => x.status === "fulfilled").length}/2 parts)`,
     ),
   ]);
+  const [natHist, regHist] = history.status === "fulfilled" ? history.value : [history, history];
   const historyErrors = [natHist, regHist]
     .map((r, i) => (r.status === "rejected" ? `${i === 0 ? "national" : "regional"}: ${message(r.reason)}` : null))
     .filter(Boolean);
 
   let pruned = { forecast: 0, mix: 0 };
   try {
-    pruned = await pruneRegional(sql, fetchedAt);
+    pruned = await step("prune", timings, onStep, () => pruneRegional(sql, fetchedAt), (v) => `ok (${v.forecast} forecast, ${v.mix} mix rows)`);
   } catch {
     // pruning is housekeeping; the next run retries it
   }
+  timings.secondary = Math.round(performance.now() - t2);
 
   return {
     status: "logged",
@@ -312,5 +388,6 @@ export async function logForecast(databaseUrl: string, opts: { force?: boolean; 
       (natHist.status === "fulfilled" ? natHist.value : 0) + (regHist.status === "fulfilled" ? regHist.value : 0),
     ...(historyErrors.length ? { history_error: historyErrors.join("; ") } : {}),
     pruned,
+    timings_ms: { ...timings, total: Math.round(performance.now() - started) },
   };
 }
