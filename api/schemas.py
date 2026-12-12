@@ -128,7 +128,10 @@ class PlanRequest(BaseModel):
     gpu_count: int = Field(default=1, ge=1, le=1024)
     watts_per_gpu: Optional[float] = Field(default=None, gt=0, le=5000,
                                            description="Override the library's rated watts per accelerator")
-    host_watts: float = Field(default=0.0, ge=0, le=100000, description="Extra host power on top of the GPUs")
+    host_watts: float = Field(default=150.0, ge=0, le=5000,
+                              description="Host overhead per machine (CPU, RAM, cooling) in watts; 0 leaves it out")
+    gpus_per_machine: int = Field(default=8, ge=1, le=16,
+                                  description="GPUs per machine, to count machines for host_watts")
     compute_hours: float = Field(gt=0, le=48, description="Total compute time needed, in hours")
     deadline: Optional[datetime] = Field(default=None, description="Must finish by this time (UTC if no offset)")
     interruptible: bool = Field(default=False, description="Can pause and resume from checkpoints")
@@ -190,7 +193,11 @@ class PlanHardware(BaseModel):
     gpu_count: int
     watts_per_gpu: float
     watts_source: Literal["library", "override"]
-    host_watts: float
+    host_watts: float = Field(description="Host overhead per machine, W")
+    gpus_per_machine: int
+    machines: int
+    gpu_kw: float
+    host_kw: float
 
 
 class PlanPrices(BaseModel):

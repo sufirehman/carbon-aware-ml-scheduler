@@ -12,6 +12,7 @@ import {
   errorText,
   formFromQuery,
   INSTALL_PLAN_JOB,
+  machinesFor,
   fromLocalInput,
   queryFromForm,
   requestFromForm,
@@ -83,7 +84,7 @@ export function PlanPageBody() {
   };
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[400px_minmax(0,1fr)]">
+    <div className="grid grid-cols-1 gap-6 xl:grid-cols-[380px_minmax(0,1fr)]">
       <PlanFormCard key={query} initial={form} hardware={hardware} onSubmit={submit} busy={state.status === "loading"} />
       <div className="min-w-0 space-y-6">
         {state.status === "ready" ? (
@@ -193,6 +194,38 @@ function PlanFormCard({
             onChange={(e) => set("watts", e.target.value === "" ? null : +e.target.value)}
           />
         </Field>
+
+        <div className="grid grid-cols-[minmax(0,1fr)_120px] gap-3">
+          <Field label="Host overhead (W per machine)">
+            <input
+              className={inputCls + " num"}
+              type="number"
+              min={0}
+              max={5000}
+              step={10}
+              value={f.hostWatts}
+              onChange={(e) => set("hostWatts", Math.max(0, +e.target.value || 0))}
+            />
+          </Field>
+          <Field label="GPUs per machine">
+            <input
+              className={inputCls + " num"}
+              type="number"
+              min={1}
+              max={16}
+              step={1}
+              value={f.gpusPerMachine}
+              onChange={(e) => set("gpusPerMachine", Math.min(16, Math.max(1, Math.round(+e.target.value || 1))))}
+            />
+          </Field>
+        </div>
+        <p className="-mt-2 text-sm text-ink-2">
+          CPU, RAM and cooling on top of the GPUs:{" "}
+          {f.hostWatts > 0
+            ? `${machinesFor(f)} machine${machinesFor(f) > 1 ? "s" : ""} × ${f.hostWatts} W = ${machinesFor(f) * f.hostWatts} W.`
+            : "left out."}{" "}
+          Estimated; 0 leaves it out.
+        </p>
 
         <Field label="Compute hours">
           <input className={inputCls + " num"} type="number" min={0.5} max={48} step={0.5} value={f.hours} onChange={(e) => set("hours", +e.target.value)} />
@@ -386,7 +419,7 @@ function PlanResults({ plan, form }: { plan: PlanResponse; form: PlanForm }) {
         <Card className="min-w-0 gap-0 rounded-2xl p-5 ring-line sm:p-7">
           <h3 className="text-lg font-semibold text-ink">Whole-run confidence</h3>
           <p className="mt-2">
-            <DataLabel kind="estimated">coming in Phase 2</DataLabel>
+            <span className="inline-block rounded-md border border-line bg-page px-2.5 py-1 text-sm text-ink-2">Coming in Phase 2</span>
           </p>
           <p className="mt-4 text-[15px] leading-relaxed text-ink-2">
             The chance that the run's average intensity stays under a threshold, from forecast error measured by lead
@@ -409,14 +442,15 @@ function ComparisonCard({ plan, shown, onShow }: { plan: PlanResponse; shown: Op
       <h3 className="text-lg font-semibold text-ink">Compare</h3>
       <p className="mt-1 text-sm text-ink-2">Savings are against running now. Select a row to draw it.</p>
       <div className="mt-4 overflow-x-auto">
-        <table className="w-full min-w-[520px] text-[15px]">
+        {/* Fits from md up (cells wrap); only phones scroll sideways. */}
+        <table className="w-full min-w-[520px] text-[15px] md:min-w-0">
           <thead className="text-left text-sm text-ink-2">
             <tr className="border-b border-line">
               <th className="py-2 pr-3 font-medium">Option</th>
-              <th className="py-2 pr-3 text-right font-medium">Avg g</th>
-              <th className="py-2 pr-3 text-right font-medium">kgCO₂e</th>
+              <th className="py-2 pr-3 text-right font-medium whitespace-nowrap">Avg g</th>
+              <th className="py-2 pr-3 text-right font-medium whitespace-nowrap">kgCO₂e</th>
               {hasCost && <th className="py-2 pr-3 text-right font-medium">Cost</th>}
-              <th className="py-2 text-right font-medium">vs run now</th>
+              <th className="py-2 text-right font-medium whitespace-nowrap">vs run now</th>
             </tr>
           </thead>
           <tbody>
@@ -433,16 +467,19 @@ function ComparisonCard({ plan, shown, onShow }: { plan: PlanResponse; shown: Op
                   <td className="py-3 pr-3">
                     <button type="button" onClick={() => onShow(key)} aria-pressed={active} className={cn("text-left", active ? "font-semibold text-brand" : "text-ink")}>
                       {r.label}
-                      {plan.recommended === key && <span className="ml-2 text-sm font-normal text-brand">recommended</span>}
+                      {plan.recommended === key && <span className="block text-sm font-normal text-brand">recommended</span>}
                     </button>
                     <div className="num text-sm text-ink-2">
-                      {fmtDayTime(r.start)} → {fmtDayTime(r.finish)}
+                      <span className="whitespace-nowrap">{fmtDayTime(r.start)} →</span> <span className="whitespace-nowrap">{fmtDayTime(r.finish)}</span>
                     </div>
                   </td>
                   <td className="num py-3 pr-3 text-right">{Math.round(r.avg_intensity)}</td>
-                  <td className="num py-3 pr-3 text-right">{kg(r.emissions_kg)}</td>
+                  <td className="num py-3 pr-3 text-right whitespace-nowrap">
+                    {kg(r.emissions_kg)}
+                    <div className="text-sm text-ink-2">{r.energy_kwh.toFixed(1)} kWh</div>
+                  </td>
                   {hasCost && (
-                    <td className="num py-3 pr-3 text-right">
+                    <td className="num py-3 pr-3 text-right whitespace-nowrap">
                       {r.cost_gbp == null ? "–" : gbp(r.cost_gbp)}
                       {r.price_coverage != null && r.price_coverage < 1 && (
                         <div className="text-sm text-warn" title="Share of this run's energy with a published price">
@@ -451,7 +488,7 @@ function ComparisonCard({ plan, shown, onShow }: { plan: PlanResponse; shown: Op
                       )}
                     </td>
                   )}
-                  <td className="num py-3 text-right">
+                  <td className="num py-3 text-right whitespace-nowrap">
                     {key === "run_now" ? (
                       <span className="text-ink-2">baseline</span>
                     ) : (
@@ -475,10 +512,14 @@ function ComparisonCard({ plan, shown, onShow }: { plan: PlanResponse; shown: Op
         </table>
       </div>
       <div className="mt-4 space-y-1.5 text-sm text-ink-2">
-        <p className="flex flex-wrap items-center gap-2">
-          <DataLabel kind="estimated">{rows[0] ? `${rows[0].energy_kwh.toFixed(1)} kWh` : "energy"}</DataLabel>
-          {hw.gpu_count} × {hw.label} at {hw.watts_per_gpu} W ({hw.watts_source === "override" ? "your override" : "library rated power"})
-          {hw.host_watts ? ` + ${hw.host_watts} W host` : ""}. Energy: {plan.energy_basis}.
+        <p>
+          <DataLabel kind="estimated" className="mr-2">{plan.power_kw.toFixed(2)} kW</DataLabel>
+          GPU rated power + host overhead, estimated, not measured: {hw.gpu_count} × {hw.label} at {hw.watts_per_gpu} W (
+          {hw.watts_source === "override" ? "your override" : "library rated power"}) = {hw.gpu_kw.toFixed(2)} kW
+          {hw.host_watts > 0
+            ? `, plus ${hw.host_watts} W host overhead × ${hw.machines} machine${hw.machines > 1 ? "s" : ""} (up to ${hw.gpus_per_machine} GPUs each) = ${hw.host_kw.toFixed(2)} kW.`
+            : ". No host overhead included."}{" "}
+          kWh, kgCO₂e and cost all use this total; resume overheads count as running time.
         </p>
         <p>
           {plan.prices.unavailable_reason

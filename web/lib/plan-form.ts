@@ -13,7 +13,9 @@ export interface PlanForm {
   count: number;
   /** Per-GPU watts override; null uses the hardware library. */
   watts: number | null;
+  /** Host overhead per machine (CPU, RAM, cooling), W; 0 leaves it out. */
   hostWatts: number;
+  gpusPerMachine: number;
   hours: number;
   /** ISO UTC, e.g. 2026-12-13T09:00:00.000Z; null = finish within the forecast. */
   deadline: string | null;
@@ -31,7 +33,8 @@ export const FORM_DEFAULTS: PlanForm = {
   gpu: "a100",
   count: 1,
   watts: null,
-  hostWatts: 0,
+  hostWatts: 150,
+  gpusPerMachine: 8,
   hours: 4,
   deadline: null,
   region: null,
@@ -58,7 +61,8 @@ export function formFromQuery(q: URLSearchParams): PlanForm {
     gpu: /^[a-z0-9-]{1,40}$/.test(q.get("gpu") ?? "") ? q.get("gpu")! : d.gpu,
     count: Math.round(num(q.get("count"), 1, 4096) ?? d.count),
     watts: num(q.get("watts"), 1, 5000),
-    hostWatts: num(q.get("host_watts"), 0, 100000) ?? d.hostWatts,
+    hostWatts: num(q.get("host_watts"), 0, 5000) ?? d.hostWatts,
+    gpusPerMachine: Math.round(num(q.get("gpm"), 1, 16) ?? d.gpusPerMachine),
     hours: num(q.get("hours"), 0.5, 48) ?? d.hours,
     deadline: deadline && !Number.isNaN(Date.parse(deadline)) ? new Date(deadline).toISOString() : null,
     region: postcode ? null : parseRegion(q.get("region")),
@@ -79,6 +83,7 @@ export function queryFromForm(f: PlanForm): URLSearchParams {
   if (f.count !== d.count) q.set("count", String(f.count));
   if (f.watts != null) q.set("watts", String(f.watts));
   if (f.hostWatts !== d.hostWatts) q.set("host_watts", String(f.hostWatts));
+  if (f.gpusPerMachine !== d.gpusPerMachine) q.set("gpm", String(f.gpusPerMachine));
   q.set("hours", String(f.hours));
   if (f.deadline) q.set("deadline", f.deadline.replace(":00.000Z", "Z"));
   if (f.postcode) q.set("postcode", f.postcode);
@@ -97,6 +102,7 @@ export function requestFromForm(f: PlanForm): PlanRequest {
     gpu_count: f.count,
     watts_per_gpu: f.watts,
     host_watts: f.hostWatts,
+    gpus_per_machine: f.gpusPerMachine,
     compute_hours: f.hours,
     deadline: f.deadline,
     interruptible: f.pause,
@@ -122,7 +128,8 @@ export function snippetFromForm(f: PlanForm): string {
     ["gpu_count", f.count],
   ];
   if (f.watts != null) args.push(["watts_per_gpu", f.watts]);
-  if (f.hostWatts) args.push(["host_watts", f.hostWatts]);
+  if (f.hostWatts !== d.hostWatts) args.push(["host_watts", f.hostWatts]);
+  if (f.gpusPerMachine !== d.gpusPerMachine) args.push(["gpus_per_machine", f.gpusPerMachine]);
   if (f.deadline) args.push(["deadline", f.deadline.replace(":00.000Z", "Z")]);
   args.push(["interruptible", f.pause]);
   if (f.pause && f.overhead !== d.overhead) args.push(["resume_overhead_min", f.overhead]);
@@ -140,6 +147,9 @@ export function snippetFromForm(f: PlanForm): string {
     'print(best["label"], best["segments"], best["savings_vs_run_now"])',
   ].join("\n");
 }
+
+/** Machines needed for the host overhead: a partly-filled machine still counts. Same as camltc. */
+export const machinesFor = (f: Pick<PlanForm, "count" | "gpusPerMachine">) => Math.ceil(f.count / Math.max(1, f.gpusPerMachine));
 
 /** A FastAPI error body as one readable line. */
 export function errorText(detail: unknown): string {

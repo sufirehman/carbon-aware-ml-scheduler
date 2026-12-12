@@ -8,7 +8,7 @@ import pytest
 from conftest import NOW, make_forecast
 
 from camltc.grid import cleanest_window, grid_summary
-from camltc.planner import JobSpec, PlanError, job_power_kw, make_plan, split_plan_segments
+from camltc.planner import JobSpec, PlanError, job_power_kw, make_plan, power_breakdown, split_plan_segments
 
 # Slot containing NOW is 11:00-11:30 (20 usable minutes). Dirty now, clean from 13:00.
 VALUES = [300, 300, 300, 300, 100, 100, 100, 100, 250, 250, 250, 250]
@@ -260,8 +260,34 @@ def test_deadline_beyond_forecast_is_noted():
 
 
 def test_job_power():
-    assert job_power_kw("a100", 4, host_watts=200) == pytest.approx(1.8)
-    assert job_power_kw("a100", 2, watts_per_gpu=250) == pytest.approx(0.5)
+    assert job_power_kw("a100", 4, host_watts=200) == pytest.approx(1.8)  # one machine
+    assert job_power_kw("a100", 2, watts_per_gpu=250, host_watts=0) == pytest.approx(0.5)
+    assert job_power_kw("a100", 1) == pytest.approx(0.4 + 0.15)  # default host overhead 150 W
+
+
+def test_host_overhead_is_per_machine():
+    b = power_breakdown(400, gpu_count=16, host_watts=150, gpus_per_machine=8)
+    assert (b["machines"], b["gpu_kw"], b["host_kw"], b["power_kw"]) == (2, 6.4, 0.3, pytest.approx(6.7))
+    # a partly-filled machine still counts
+    assert power_breakdown(400, gpu_count=9, gpus_per_machine=8)["machines"] == 2
+    assert power_breakdown(400, gpu_count=4, host_watts=0)["host_kw"] == 0
+    for bad in ({"gpu_count": 0}, {"gpus_per_machine": 0}, {"host_watts": -1}):
+        with pytest.raises(ValueError):
+            power_breakdown(400, **bad)
+
+
+def test_host_overhead_scales_kwh_carbon_and_cost():
+    prices = prices_frame([20] * 12)
+    gpu_only = plan(VALUES, prices=prices, power_kw=power_breakdown(400, 4, host_watts=0)["power_kw"])
+    with_host = plan(VALUES, prices=prices, power_kw=power_breakdown(400, 4, host_watts=150)["power_kw"])
+    ratio = 1.75 / 1.6
+    for key in ("run_now", "best_window"):
+        a, b = gpu_only["options"][key], with_host["options"][key]
+        assert b["energy_kwh"] == pytest.approx(a["energy_kwh"] * ratio, rel=1e-3)
+        assert b["emissions_kg"] == pytest.approx(a["emissions_kg"] * ratio, rel=1e-3)
+        assert b["cost_gbp"] == pytest.approx(a["cost_gbp"] * ratio, rel=1e-2)
+        assert b["start"] == a["start"]  # a constant overhead never changes when to run
+    assert "host overhead" in with_host["energy_basis"]
 
 
 # ---- grid summary (unchanged) ----------------------------------------------------------

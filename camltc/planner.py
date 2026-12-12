@@ -16,7 +16,7 @@ Model (spec, "Deep dive: Planner"):
     price use the mean published price for the objective, and costs say how much was
     estimated. With no prices at all, cost-weighted objectives fall back to carbon.
   - Savings are always measured against run now.
-Energy is estimated from rated board power, not measured.
+Energy is estimated from GPU rated power plus host overhead per machine, not measured.
 """
 from __future__ import annotations
 
@@ -35,7 +35,11 @@ from .providers.octopus import align_prices
 Objective = Literal["carbon", "balanced", "cost"]
 OBJECTIVE_WEIGHTS = {"carbon": (1.0, 0.0), "balanced": (0.5, 0.5), "cost": (0.0, 1.0)}
 SLOT_MINUTES = 30
-ENERGY_BASIS = "estimated (rated board power, not measured)"
+ENERGY_BASIS = "estimated: GPU rated power + host overhead, not measured"
+# Host overhead (CPU, RAM, fans/cooling, PSU losses) per machine, on top of the GPUs' rated
+# power. A starting value the user can change, not a measurement.
+DEFAULT_HOST_WATTS = 150.0
+DEFAULT_GPUS_PER_MACHINE = 8
 OPTION_LABELS = {"run_now": "Run now", "best_window": "Best single window", "split": "Split plan"}
 
 
@@ -426,20 +430,41 @@ def _savings(base: dict, opt: dict) -> dict:
     return out
 
 
+def power_breakdown(watts_per_gpu: float, gpu_count: int = 1, host_watts: float = DEFAULT_HOST_WATTS,
+                    gpus_per_machine: int = DEFAULT_GPUS_PER_MACHINE) -> dict:
+    """GPU power plus host overhead per machine, in kW.
+
+    machines = ceil(gpu_count / gpus_per_machine); host_watts is per machine.
+    """
+    if gpu_count < 1 or gpus_per_machine < 1:
+        raise ValueError("gpu_count and gpus_per_machine must be at least 1")
+    if watts_per_gpu <= 0 or host_watts < 0:
+        raise ValueError("watts_per_gpu must be positive and host_watts not negative")
+    machines = math.ceil(gpu_count / gpus_per_machine)
+    gpu_kw = watts_per_gpu * gpu_count / 1000.0
+    host_kw = host_watts * machines / 1000.0
+    return {"gpu_kw": gpu_kw, "host_kw": host_kw, "power_kw": gpu_kw + host_kw, "machines": machines,
+            "host_watts": float(host_watts), "gpus_per_machine": gpus_per_machine}
+
+
 def job_power_kw(gpu: str = "a100", gpu_count: int = 1, watts_per_gpu: Optional[float] = None,
-                 host_watts: float = 0.0) -> float:
-    """Total job power: rated (or overridden) watts per accelerator x count, plus host power."""
+                 host_watts: float = DEFAULT_HOST_WATTS, gpus_per_machine: int = DEFAULT_GPUS_PER_MACHINE) -> float:
+    """Total job power: rated (or overridden) watts per accelerator x count, plus host overhead per machine."""
     from .hardware import library_watts
 
     watts = watts_per_gpu if watts_per_gpu is not None else library_watts(gpu)
-    return (watts * gpu_count + host_watts) / 1000.0
+    return power_breakdown(watts, gpu_count, host_watts, gpus_per_machine)["power_kw"]
 
 
 def plan_job(compute_hours: float, gpu: str = "a100", gpu_count: int = 1, watts_per_gpu: Optional[float] = None,
-             host_watts: float = 0.0, deadline=None, interruptible: bool = False,
+             host_watts: float = DEFAULT_HOST_WATTS, gpus_per_machine: int = DEFAULT_GPUS_PER_MACHINE,
+             deadline=None, interruptible: bool = False,
              resume_overhead_min: float = 8.0, min_chunk_min: float = 60.0, region_id: Optional[int] = None,
              postcode: Optional[str] = None, objective: Objective = "carbon") -> dict:
     """Fetch the NESO forecast (and Agile prices for a region) and plan the job.
+
+    Power is the GPUs' rated (or overridden) watts plus `host_watts` per machine (CPU, RAM,
+    cooling), with ceil(gpu_count / gpus_per_machine) machines. Set host_watts=0 to leave it out.
 
     >>> import camltc
     >>> plan = camltc.plan_job(compute_hours=14, gpu="a100", gpu_count=4, interruptible=True,
@@ -458,7 +483,7 @@ def plan_job(compute_hours: float, gpu: str = "a100", gpu_count: int = 1, watts_
             prices = None
     job = JobSpec(
         compute_hours=compute_hours,
-        power_kw=job_power_kw(gpu, gpu_count, watts_per_gpu, host_watts),
+        power_kw=job_power_kw(gpu, gpu_count, watts_per_gpu, host_watts, gpus_per_machine),
         deadline=pd.Timestamp(deadline) if deadline is not None else None,
         interruptible=interruptible,
         resume_overhead_min=resume_overhead_min,

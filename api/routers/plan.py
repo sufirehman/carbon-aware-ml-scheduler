@@ -3,7 +3,7 @@ from __future__ import annotations
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException
 
-from camltc.planner import JobSpec, PlanError, make_plan
+from camltc.planner import JobSpec, PlanError, make_plan, power_breakdown
 from camltc.providers import AgileProvider, PricesUnavailable
 
 from ..schemas import PlanRequest, PlanResponse
@@ -27,14 +27,16 @@ def plan(req: PlanRequest, load=Depends(get_forecast_loader), load_hardware=Depe
     """Run now, best single window and (pausable jobs) a split plan, compared with running now.
 
     Every option reports segments, kWh, kgCO2e, cost and savings vs run now. Energy is estimated
-    from rated board power (`energy_basis`); costs use Octopus Agile where published.
+    from GPU rated power plus host overhead per machine (`energy_basis`); costs use Octopus Agile
+    where published.
     """
     library = {i["key"]: i for i in load_hardware()["items"]}
     if req.gpu not in library:
         raise HTTPException(status_code=422, detail=f"Unknown gpu {req.gpu!r}; see GET /hardware")
     item = library[req.gpu]
     watts = req.watts_per_gpu if req.watts_per_gpu is not None else float(item["watts"])
-    power_kw = (watts * req.gpu_count + req.host_watts) / 1000.0
+    power = power_breakdown(watts, req.gpu_count, req.host_watts, req.gpus_per_machine)
+    power_kw = power["power_kw"]
 
     deadline = pd.Timestamp(req.deadline) if req.deadline is not None else None
     if deadline is not None and deadline.tzinfo is None:
@@ -65,7 +67,9 @@ def plan(req: PlanRequest, load=Depends(get_forecast_loader), load_hardware=Depe
         name=req.name,
         hardware={"gpu": req.gpu, "label": item["label"], "gpu_count": req.gpu_count, "watts_per_gpu": watts,
                   "watts_source": "override" if req.watts_per_gpu is not None else "library",
-                  "host_watts": req.host_watts},
+                  "host_watts": power["host_watts"], "gpus_per_machine": power["gpus_per_machine"],
+                  "machines": power["machines"], "gpu_kw": round(power["gpu_kw"], 4),
+                  "host_kw": round(power["host_kw"], 4)},
         prices=price_meta,
     )
     return out

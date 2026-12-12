@@ -130,7 +130,8 @@ def test_plan_returns_all_three_options_against_run_now(plan_client):
     p = r.json()
     assert p["name"] == "llama-ft" and p["power_kw"] == pytest.approx(1.8)
     assert p["hardware"] == {"gpu": "a100", "label": "NVIDIA A100 SXM", "gpu_count": 4, "watts_per_gpu": 400.0,
-                             "watts_source": "library", "host_watts": 200.0}
+                             "watts_source": "library", "host_watts": 200.0, "gpus_per_machine": 8,
+                             "machines": 1, "gpu_kw": 1.6, "host_kw": 0.2}
     o = p["options"]
     assert 250 < o["run_now"]["avg_intensity"] <= 300  # real clock: may spill into the 100 g slots
     assert o["best_window"]["avg_intensity"] == 100
@@ -147,8 +148,25 @@ def test_plan_returns_all_three_options_against_run_now(plan_client):
 
 def test_plan_watts_override(plan_client):
     p = plan_client.post("/plan", json={"gpu": "a100", "gpu_count": 2, "watts_per_gpu": 300, "compute_hours": 1}).json()
-    assert p["power_kw"] == pytest.approx(0.6)
+    assert p["power_kw"] == pytest.approx(0.6 + 0.15)  # + default host overhead, one machine
     assert p["hardware"]["watts_source"] == "override"
+
+
+def test_plan_host_overhead_per_machine_in_kwh_carbon_and_cost(plan_client):
+    job = {"gpu": "a100", "gpu_count": 16, "compute_hours": 1, "region": 13}
+    gpu_only = plan_client.post("/plan", json={**job, "host_watts": 0}).json()
+    p = plan_client.post("/plan", json={**job, "host_watts": 150, "gpus_per_machine": 8}).json()
+    assert p["hardware"]["machines"] == 2 and p["hardware"]["host_kw"] == pytest.approx(0.3)
+    assert p["power_kw"] == pytest.approx(6.4 + 0.3)
+    a, b = gpu_only["options"]["run_now"], p["options"]["run_now"]
+    for k in ("energy_kwh", "emissions_kg", "cost_gbp"):
+        assert b[k] == pytest.approx(a[k] * 6.7 / 6.4, rel=1e-2)
+    assert p["energy_basis"] == "estimated: GPU rated power + host overhead, not measured"
+
+
+def test_plan_rejects_bad_host_settings(plan_client):
+    for bad in ({"host_watts": -5}, {"gpus_per_machine": 0}):
+        assert plan_client.post("/plan", json={"compute_hours": 1, **bad}).status_code == 422
 
 
 def test_plan_national_has_no_prices(plan_client):

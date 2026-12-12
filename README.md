@@ -97,7 +97,9 @@ print(best["segments"])            # when to run and when to pause (never past t
 print(best["savings_vs_run_now"])  # kgCO2e and £, always against starting now
 ```
 
-Energy is estimated from rated board power; carbon is NESO average intensity (not marginal);
+Energy is estimated: GPU rated power plus host overhead (CPU, RAM, cooling) of `host_watts` per
+machine, default 150 W with up to `gpus_per_machine=8` GPUs each (`host_watts=0` leaves it out).
+Carbon is NESO average intensity (not marginal);
 cost uses Octopus Agile half-hourly prices where published.
 
 ### Urgency levels

@@ -125,7 +125,8 @@ export interface paths {
          * @description Run now, best single window and (pausable jobs) a split plan, compared with running now.
          *
          *     Every option reports segments, kWh, kgCO2e, cost and savings vs run now. Energy is estimated
-         *     from rated board power (`energy_basis`); costs use Octopus Agile where published.
+         *     from GPU rated power plus host overhead per machine (`energy_basis`); costs use Octopus Agile
+         *     where published.
          */
         post: operations["plan_plan_post"];
         delete?: never;
@@ -347,10 +348,21 @@ export interface components {
             gpu: string;
             /** Gpu Count */
             gpu_count: number;
-            /** Host Watts */
+            /** Gpu Kw */
+            gpu_kw: number;
+            /** Gpus Per Machine */
+            gpus_per_machine: number;
+            /** Host Kw */
+            host_kw: number;
+            /**
+             * Host Watts
+             * @description Host overhead per machine, W
+             */
             host_watts: number;
             /** Label */
             label: string;
+            /** Machines */
+            machines: number;
             /** Watts Per Gpu */
             watts_per_gpu: number;
             /**
@@ -449,9 +461,15 @@ export interface components {
              */
             gpu_count: number;
             /**
+             * Gpus Per Machine
+             * @description GPUs per machine, to count machines for host_watts
+             * @default 8
+             */
+            gpus_per_machine: number;
+            /**
              * Host Watts
-             * @description Extra host power on top of the GPUs
-             * @default 0
+             * @description Host overhead per machine (CPU, RAM, cooling) in watts; 0 leaves it out
+             * @default 150
              */
             host_watts: number;
             /**

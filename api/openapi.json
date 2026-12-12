@@ -549,13 +549,30 @@
             "title": "Gpu Count",
             "type": "integer"
           },
+          "gpu_kw": {
+            "title": "Gpu Kw",
+            "type": "number"
+          },
+          "gpus_per_machine": {
+            "title": "Gpus Per Machine",
+            "type": "integer"
+          },
+          "host_kw": {
+            "title": "Host Kw",
+            "type": "number"
+          },
           "host_watts": {
+            "description": "Host overhead per machine, W",
             "title": "Host Watts",
             "type": "number"
           },
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "machines": {
+            "title": "Machines",
+            "type": "integer"
           },
           "watts_per_gpu": {
             "title": "Watts Per Gpu",
@@ -576,7 +593,11 @@
           "gpu_count",
           "watts_per_gpu",
           "watts_source",
-          "host_watts"
+          "host_watts",
+          "gpus_per_machine",
+          "machines",
+          "gpu_kw",
+          "host_kw"
         ],
         "title": "PlanHardware",
         "type": "object"
@@ -821,10 +842,18 @@
             "title": "Gpu Count",
             "type": "integer"
           },
+          "gpus_per_machine": {
+            "default": 8,
+            "description": "GPUs per machine, to count machines for host_watts",
+            "maximum": 16.0,
+            "minimum": 1.0,
+            "title": "Gpus Per Machine",
+            "type": "integer"
+          },
           "host_watts": {
-            "default": 0.0,
-            "description": "Extra host power on top of the GPUs",
-            "maximum": 100000.0,
+            "default": 150.0,
+            "description": "Host overhead per machine (CPU, RAM, cooling) in watts; 0 leaves it out",
+            "maximum": 5000.0,
             "minimum": 0.0,
             "title": "Host Watts",
             "type": "number"
@@ -1681,7 +1710,7 @@
     },
     "/plan": {
       "post": {
-        "description": "Run now, best single window and (pausable jobs) a split plan, compared with running now.\n\nEvery option reports segments, kWh, kgCO2e, cost and savings vs run now. Energy is estimated\nfrom rated board power (`energy_basis`); costs use Octopus Agile where published.",
+        "description": "Run now, best single window and (pausable jobs) a split plan, compared with running now.\n\nEvery option reports segments, kWh, kgCO2e, cost and savings vs run now. Energy is estimated\nfrom GPU rated power plus host overhead per machine (`energy_basis`); costs use Octopus Agile\nwhere published.",
         "operationId": "plan_plan_post",
         "requestBody": {
           "content": {

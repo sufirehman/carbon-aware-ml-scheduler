@@ -29,8 +29,8 @@ export default function DocsPage() {
         <li>Forecasts cover the next 48 hours in half-hour slots, for GB, the 14 DNO regions, or an outward postcode.</li>
         <li>Savings are always measured against running the job now, never against the worst window.</li>
         <li>
-          Energy is estimated from nominal board power until measured power (NVML or CodeCarbon) is available, and is
-          labelled as an estimate.
+          Energy is estimated from GPU rated power plus a host overhead per machine (CPU, RAM, cooling; editable,
+          0 leaves it out) until measured power (NVML or CodeCarbon) is available, and is labelled as an estimate.
         </li>
         <li>If the API cannot be reached, a cached forecast is used and labelled “cached”.</li>
       </ul>
