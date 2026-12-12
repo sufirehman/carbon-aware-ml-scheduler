@@ -1,4 +1,12 @@
-"""Every 30 minutes: log the live NESO fw48h forecast (forecast_log) and generation mix (generation_mix).
+"""Every 30 minutes: log live NESO forecasts (forecast_log) and generation mixes (generation_mix).
+
+Each run, in order (only the national forecast is required; the rest only warn on failure):
+  1. national 48h forecast                      provider "neso", region "national"
+  2. national generation mix (NESO /generation)
+  3. 48h forecast + current mix for the 14 regions, one call   region "region:1".."region:14"
+  4. history top-up: the last HISTORY_TOPUP_HOURS of NESO's historical data, national (with
+     actuals) and regional, upserted as provider "neso-history" (see jobs/backfill.py)
+  5. prune regional "neso" fetches and regional mixes older than REGIONAL_RETENTION_DAYS
 
     python -m jobs.forecast_logger           # needs DATABASE_URL (env or .env)
     python -m jobs.forecast_logger --force   # log even if a fetch was logged in the last 20 min
@@ -22,11 +30,21 @@ from typing import Optional
 import pandas as pd
 from sqlalchemy.engine import Engine
 
-from camltc.providers import NESOProvider
+from camltc.providers import (
+    NESOProvider,
+    fetch_all_regions,
+    fetch_national_history,
+    fetch_regional_history,
+    region_key,
+)
 
 log = logging.getLogger("forecast_logger")
 
-RECENT_MINUTES = 20  # keep in step with web/lib/server/forecast-log.ts
+# Keep these in step with web/lib/server/forecast-log.ts.
+RECENT_MINUTES = 20
+HISTORY_TOPUP_HOURS = 24
+REGIONAL_RETENTION_DAYS = 3
+HISTORY_PROVIDER = "neso-history"
 
 
 def forecast_rows(df: pd.DataFrame, fetched_at: pd.Timestamp, region: str = "national") -> list[dict]:
@@ -44,6 +62,15 @@ def forecast_rows(df: pd.DataFrame, fetched_at: pd.Timestamp, region: str = "nat
             "actual": None if pd.isna(r["actual"]) else float(r["actual"]),
             "intensity_index": r["index"] if isinstance(r["index"], str) else None,
         })
+    return rows
+
+
+def history_rows(df: pd.DataFrame, fetched_at: pd.Timestamp, region: str) -> list[dict]:
+    """Rows for provider "neso-history": NESO's final forecast (and actual), no lead time."""
+    rows = forecast_rows(df, fetched_at, region)
+    for r in rows:
+        r["provider"] = HISTORY_PROVIDER
+        r["lead_minutes"] = None
     return rows
 
 
@@ -69,6 +96,55 @@ def _insert_ignore(engine: Engine, model, rows: list[dict], keys: list[str]) -> 
         return len(conn.execute(stmt).fetchall())
 
 
+def upsert_history(engine: Engine, rows: list[dict], chunk: int = 2000) -> int:
+    """Insert or refresh history slots (one row per region + slot). Returns rows written.
+
+    A refresh keeps an existing actual if NESO's newer answer has none.
+    """
+    from api.models import ForecastLog
+
+    if not rows:
+        return 0
+    if engine.dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    from sqlalchemy import func, text
+
+    written = 0
+    with engine.begin() as conn:
+        for i in range(0, len(rows), chunk):
+            stmt = insert(ForecastLog).values(rows[i:i + chunk])
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["region", "slot_from"],
+                index_where=text("provider = 'neso-history'"),
+                set_={
+                    "fetched_at": stmt.excluded.fetched_at,
+                    "slot_to": stmt.excluded.slot_to,
+                    "forecast": stmt.excluded.forecast,
+                    "actual": func.coalesce(stmt.excluded.actual, ForecastLog.actual),
+                    "intensity_index": stmt.excluded.intensity_index,
+                },
+            ).returning(ForecastLog.id)
+            written += len(conn.execute(stmt).fetchall())
+    return written
+
+
+def prune_regional(engine: Engine, now: pd.Timestamp) -> tuple[int, int]:
+    """Delete regional live fetches and regional mixes older than REGIONAL_RETENTION_DAYS."""
+    from sqlalchemy import delete
+
+    from api.models import ForecastLog, GenerationMix
+
+    cutoff = (now - pd.Timedelta(days=REGIONAL_RETENTION_DAYS)).to_pydatetime()
+    with engine.begin() as conn:
+        f = conn.execute(delete(ForecastLog).where(
+            ForecastLog.provider == "neso", ForecastLog.region != "national", ForecastLog.fetched_at < cutoff))
+        m = conn.execute(delete(GenerationMix).where(
+            GenerationMix.region != "national", GenerationMix.fetched_at < cutoff))
+    return f.rowcount, m.rowcount
+
+
 def log_forecast(engine: Engine, rows: list[dict]) -> int:
     from api.models import ForecastLog
 
@@ -90,7 +166,8 @@ def recent_fetch(engine: Engine, now: pd.Timestamp, region: str = "national") ->
     since = (now - pd.Timedelta(minutes=RECENT_MINUTES)).to_pydatetime()
     with engine.connect() as conn:
         last = conn.execute(
-            select(func.max(ForecastLog.fetched_at)).where(ForecastLog.region == region, ForecastLog.fetched_at > since)
+            select(func.max(ForecastLog.fetched_at)).where(
+                ForecastLog.provider == "neso", ForecastLog.region == region, ForecastLog.fetched_at > since)
         ).scalar()
     return None if last is None else pd.Timestamp(last)
 
@@ -121,7 +198,51 @@ def run(now: Optional[pd.Timestamp] = None, provider: Optional[NESOProvider] = N
         log.warning("generation mix unavailable this run")
     else:
         log.info("logged %s generation-mix rows", mix_inserted)
-    return {"status": "logged", "slots": len(df), "inserted": inserted, "mix_inserted": mix_inserted}
+
+    result = {"status": "logged", "slots": len(df), "inserted": inserted, "mix_inserted": mix_inserted}
+    result.update(log_regions(engine, now))
+    result.update(top_up_history(engine, now))
+    pruned = prune_regional(engine, now)
+    result["pruned"] = {"forecast": pruned[0], "mix": pruned[1]}
+    return result
+
+
+def log_regions(engine: Engine, now: pd.Timestamp) -> dict:
+    """The 14 regions' 48h forecasts and current mixes (one NESO call). Failure only warns."""
+    try:
+        frames, mixes = fetch_all_regions(now)
+    except Exception as exc:
+        log.warning("regional forecasts unavailable this run: %s", exc)
+        return {"regions": 0, "regional_inserted": 0, "regional_mix_inserted": 0, "regional_error": str(exc)}
+    rows = [r for rid, df in frames.items() for r in forecast_rows(df, now, region_key(rid))]
+    mrows = [r for rid, mix in mixes.items() for r in mix_rows(mix, now, region_key(rid))]
+    inserted = log_forecast(engine, rows)
+    mix_inserted = log_generation_mix(engine, mrows)
+    log.info("logged %s regional forecast rows (%d regions), %s regional mix rows", inserted, len(frames), mix_inserted)
+    return {"regions": len(frames), "regional_inserted": inserted, "regional_mix_inserted": mix_inserted}
+
+
+def top_up_history(engine: Engine, now: pd.Timestamp, hours: float = HISTORY_TOPUP_HOURS) -> dict:
+    """Keep the heatmap and error band current: upsert the last `hours` of NESO history."""
+    start = (now - pd.Timedelta(hours=hours)).floor("30min")
+    written, errors = 0, []
+    try:
+        written += upsert_history(engine, history_rows(fetch_national_history(start, now), now, "national"))
+    except Exception as exc:
+        errors.append(f"national: {exc}")
+    try:
+        frames = fetch_regional_history(start, now)
+        written += upsert_history(engine, [r for rid, df in frames.items()
+                                           for r in history_rows(df, now, region_key(rid))])
+    except Exception as exc:
+        errors.append(f"regional: {exc}")
+    for e in errors:
+        log.warning("history top-up failed (%s)", e)
+    log.info("history top-up: %s rows", written)
+    out = {"history_written": written}
+    if errors:
+        out["history_error"] = "; ".join(errors)
+    return out
 
 
 def main(argv: Optional[list[str]] = None) -> int:

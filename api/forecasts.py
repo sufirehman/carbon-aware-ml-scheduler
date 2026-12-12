@@ -19,5 +19,6 @@ def load_forecast(region_id: Optional[int] = None, postcode: Optional[str] = Non
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-def load_generation_mix() -> Optional[dict]:
-    return NESOProvider().get_generation_mix()
+def load_generation_mix(region_id: Optional[int] = None, postcode: Optional[str] = None) -> Optional[dict]:
+    """National: NESO /generation. Region or postcode: the current slot of its forecast."""
+    return NESOProvider(region_id=region_id, postcode=postcode).get_generation_mix()

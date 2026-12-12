@@ -81,6 +81,17 @@ describe("loadSnapshot from Neon", () => {
     }
   });
 
+  it("reads only live fetches (provider neso), never history rows stamped 'now'", async () => {
+    const fetchMock = fakeNeon();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("DATABASE_URL", FAKE_URL);
+    await loadSnapshot();
+    const forecastQuery = fetchMock.mock.calls
+      .map(([, init]) => (JSON.parse(String(init?.body)) as { query: string }).query)
+      .find((q) => q.includes("FROM forecast_log"))!;
+    expect(forecastQuery.match(/provider = 'neso'/g)).toHaveLength(2); // outer query and the max() subquery
+  });
+
   it("returns the latest logged forecast and mix, cached for 5 minutes", async () => {
     vi.stubGlobal("fetch", fakeNeon());
     vi.stubEnv("DATABASE_URL", FAKE_URL);

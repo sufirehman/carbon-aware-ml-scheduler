@@ -63,8 +63,8 @@ async function fromDatabase(url: string, now: number): Promise<GridResponse | nu
     `SELECT ${UTC("slot_from")} AS slot_from, ${UTC("slot_to")} AS slot_to,
             forecast, actual, intensity_index, ${UTC("fetched_at")} AS fetched_at
      FROM forecast_log
-     WHERE region = 'national'
-       AND fetched_at = (SELECT max(fetched_at) FROM forecast_log WHERE region = 'national')
+     WHERE provider = 'neso' AND region = 'national'
+       AND fetched_at = (SELECT max(fetched_at) FROM forecast_log WHERE provider = 'neso' AND region = 'national')
      ORDER BY slot_from`,
   )) as ForecastRow[];
   if (rows.length === 0) return null;

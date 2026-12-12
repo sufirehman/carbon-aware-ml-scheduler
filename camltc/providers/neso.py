@@ -39,6 +39,15 @@ REGIONS = {
 
 COLUMNS = ["from", "to", "forecast", "actual", "index"]
 
+# NESO's per-request range limits for historical data (regional rejects 14 days exactly).
+NATIONAL_HISTORY_MAX_DAYS = 28
+REGIONAL_HISTORY_MAX_DAYS = 13
+
+
+def region_key(region_id: Optional[int]) -> str:
+    """Storage key used in forecast_log / generation_mix: "national" or "region:13"."""
+    return "national" if region_id is None else f"region:{int(region_id)}"
+
 
 class ForecastUnavailable(RuntimeError):
     """The API could not be reached and no fallback was allowed."""
@@ -92,7 +101,98 @@ def parse_regional(payload: Optional[dict]) -> pd.DataFrame:
         })
     df = _frame(rows)
     df.attrs["region_name"] = block.get("shortname") or REGIONS.get(block.get("regionid"), "")
+    if block.get("regionid") in REGIONS:
+        df.attrs["region_id"] = int(block["regionid"])
+    first_mix = block["data"][0].get("generationmix") if block["data"] else None
+    if first_mix:
+        df.attrs["generation_mix"] = _mix(first_mix)
     return df
+
+
+def _mix(items: list) -> dict:
+    return {str(g["fuel"]): float(g["perc"]) for g in items}
+
+
+def parse_all_regions(payload: Optional[dict]) -> tuple[dict, dict]:
+    """Parse /regional/intensity/{from}/fw48h or /{from}/{to} (all regions, slot-major).
+
+    Returns ({region_id: frame}, {region_id: generation mix of the first slot}) for the 14 DNO
+    regions; the country aggregates (ids 15-18) are dropped. Regional data has no actuals.
+    """
+    if not payload or not payload.get("data"):
+        raise ForecastUnavailable("Carbon Intensity API returned no regional data")
+    rows: dict[int, list] = {rid: [] for rid in REGIONS}
+    mixes: dict[int, dict] = {}
+    for slot in payload["data"]:
+        for reg in slot.get("regions", []):
+            rid = reg.get("regionid")
+            if rid not in REGIONS:
+                continue
+            i = reg["intensity"]
+            rows[rid].append({"from": slot["from"], "to": slot["to"], "forecast": i.get("forecast"),
+                              "actual": None, "index": i.get("index")})
+            if rid not in mixes and reg.get("generationmix"):
+                mixes[rid] = _mix(reg["generationmix"])
+    frames = {}
+    for rid, r in rows.items():
+        if r:
+            df = _frame(r)
+            df.attrs.update({"region_name": REGIONS[rid], "region_id": rid})
+            frames[rid] = df
+    if not frames:
+        raise ForecastUnavailable("Carbon Intensity API returned no regional slots")
+    return frames, mixes
+
+
+def _chunks(start: pd.Timestamp, end: pd.Timestamp, max_days: int):
+    step = pd.Timedelta(days=max_days)
+    t = start
+    while t < end:
+        yield t, min(t + step, end)
+        t += step
+
+
+def fetch_national_history(start, end, timeout=DEFAULT_TIMEOUT, retries: int = DEFAULT_RETRIES) -> pd.DataFrame:
+    """National half-hours in [start, end): NESO's forecast and actual. Raises if NESO is down."""
+    start, end = _utc(start), _utc(end)
+    frames = [
+        parse_national(get_json(f"{BASE_URL}/intensity/{_iso(a)}/{_iso(b)}", timeout=timeout, retries=retries))
+        for a, b in _chunks(start, end, NATIONAL_HISTORY_MAX_DAYS)
+    ]
+    return _dedupe_window(frames, start, end)
+
+
+def fetch_regional_history(start, end, timeout=DEFAULT_TIMEOUT, retries: int = DEFAULT_RETRIES) -> dict:
+    """{region_id: frame} of regional forecasts in [start, end) (NESO publishes no regional actuals)."""
+    start, end = _utc(start), _utc(end)
+    parts: dict[int, list] = {}
+    for a, b in _chunks(start, end, REGIONAL_HISTORY_MAX_DAYS):
+        payload = get_json(f"{BASE_URL}/regional/intensity/{_iso(a)}/{_iso(b)}", timeout=timeout, retries=retries)
+        frames, _ = parse_all_regions(payload)
+        for rid, df in frames.items():
+            parts.setdefault(rid, []).append(df)
+    out = {}
+    for rid, frames in parts.items():
+        df = _dedupe_window(frames, start, end)
+        df.attrs.update({"region_name": REGIONS[rid], "region_id": rid})
+        out[rid] = df
+    return out
+
+
+def _dedupe_window(frames: list, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    """Concatenate chunk frames, keep slots starting in [start, end), one row per slot."""
+    df = pd.concat(frames, ignore_index=True) if frames else _frame([])
+    df = df[(df["from"] >= start) & (df["from"] < end)]
+    # Chunks share their boundary slot; keep the row that has an actual if one does.
+    df = df.sort_values(["from", "actual"], na_position="first").drop_duplicates("from", keep="last")
+    return df.sort_values("from").reset_index(drop=True)
+
+
+def fetch_all_regions(now: Optional[pd.Timestamp] = None, timeout=DEFAULT_TIMEOUT,
+                      retries: int = DEFAULT_RETRIES) -> tuple[dict, dict]:
+    """Live 48h forecast for all 14 regions in one call: ({region_id: frame}, {region_id: mix})."""
+    payload = get_json(f"{BASE_URL}/regional/intensity/{_iso(_utc(now))}/fw48h", timeout=timeout, retries=retries)
+    return parse_all_regions(payload)
 
 
 def drop_past_slots(df: pd.DataFrame, now: Optional[pd.Timestamp] = None) -> pd.DataFrame:
@@ -217,7 +317,16 @@ class NESOProvider:
         return drop_past_slots(df.copy(), now)
 
     def get_generation_mix(self) -> Optional[dict]:
-        """Current national generation mix as {fuel: percent}, or None if unavailable."""
+        """Current generation mix as {fuel: percent}, or None if unavailable.
+
+        National: NESO /generation. Region or postcode: the first slot of that region's forecast.
+        """
+        if self.region_id or self.postcode:
+            try:
+                df = self.get_forecast(allow_fallback=False)
+            except Exception:
+                return None
+            return df.attrs.get("generation_mix")
         try:
             payload = get_json(f"{BASE_URL}/generation", timeout=self.timeout, retries=self.retries)
             return {g["fuel"]: float(g["perc"]) for g in payload["data"]["generationmix"]}

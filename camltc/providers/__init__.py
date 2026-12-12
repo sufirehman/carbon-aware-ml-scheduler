@@ -7,6 +7,10 @@ from .neso import (
     NESOProvider,
     PostcodeNotFound,
     drop_past_slots,
+    fetch_all_regions,
+    fetch_national_history,
+    fetch_regional_history,
+    region_key,
 )
 
 __all__ = [
@@ -17,5 +21,9 @@ __all__ = [
     "NESOProvider",
     "PostcodeNotFound",
     "drop_past_slots",
+    "fetch_all_regions",
+    "fetch_national_history",
+    "fetch_regional_history",
     "load_snapshot",
+    "region_key",
 ]

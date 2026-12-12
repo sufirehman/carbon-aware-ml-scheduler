@@ -35,6 +35,42 @@ class CleanWindow(BaseModel):
     avg_intensity: float
 
 
+class ErrorBand(BaseModel):
+    """Estimated band: forecast x (1 + low) .. forecast x (1 + high)."""
+
+    low: float
+    high: float
+    n: int
+    weeks: int
+    label: str
+
+
+class RankedWindow(CleanWindow):
+    rank: int
+
+
+class BestTimesResponse(BaseModel):
+    region: str
+    source: Source
+    detail: Optional[str] = None
+    blocks: dict[str, list[RankedWindow]]
+
+
+class HeatmapResponse(BaseModel):
+    region: str
+    weeks: int
+    tz: str
+    days: list[str]
+    cells: list[list[Optional[float]]] = Field(description="cells[day][hour], day 0 = Monday, UK local time")
+    counts: list[list[int]]
+    basis: Optional[Literal["actual", "forecast"]]
+    slots: int
+    from_: Optional[str] = Field(default=None, alias="from")
+    to: Optional[str] = None
+
+    model_config = {"populate_by_name": True}
+
+
 class GridResponse(BaseModel):
     """Also the shape of the web app's GET /api/snapshot."""
 
@@ -48,6 +84,7 @@ class GridResponse(BaseModel):
     current: Optional[CurrentIntensity] = None
     cleanest: dict[str, Optional[CleanWindow]]
     generation_mix: Optional[dict[str, float]] = None
+    band: Optional[ErrorBand] = None
     slots: list[Slot]
 
 

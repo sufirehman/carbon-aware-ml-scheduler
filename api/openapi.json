@@ -1,6 +1,50 @@
 {
   "components": {
     "schemas": {
+      "BestTimesResponse": {
+        "properties": {
+          "blocks": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/RankedWindow"
+              },
+              "type": "array"
+            },
+            "title": "Blocks",
+            "type": "object"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "region": {
+            "title": "Region",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "live",
+              "cached"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "region",
+          "source",
+          "blocks"
+        ],
+        "title": "BestTimesResponse",
+        "type": "object"
+      },
       "CleanWindow": {
         "properties": {
           "avg_intensity": {
@@ -68,6 +112,40 @@
         "title": "CurrentIntensity",
         "type": "object"
       },
+      "ErrorBand": {
+        "description": "Estimated band: forecast x (1 + low) .. forecast x (1 + high).",
+        "properties": {
+          "high": {
+            "title": "High",
+            "type": "number"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "low": {
+            "title": "Low",
+            "type": "number"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "weeks": {
+            "title": "Weeks",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "low",
+          "high",
+          "n",
+          "weeks",
+          "label"
+        ],
+        "title": "ErrorBand",
+        "type": "object"
+      },
       "ForecastMeta": {
         "properties": {
           "detail": {
@@ -129,6 +207,16 @@
       "GridResponse": {
         "description": "Also the shape of the web app's GET /api/snapshot.",
         "properties": {
+          "band": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorBand"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cleanest": {
             "additionalProperties": {
               "anyOf": [
@@ -273,6 +361,110 @@
           "database"
         ],
         "title": "Health",
+        "type": "object"
+      },
+      "HeatmapResponse": {
+        "properties": {
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "actual",
+                  "forecast"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
+          "cells": {
+            "description": "cells[day][hour], day 0 = Monday, UK local time",
+            "items": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "title": "Cells",
+            "type": "array"
+          },
+          "counts": {
+            "items": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "title": "Counts",
+            "type": "array"
+          },
+          "days": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From"
+          },
+          "region": {
+            "title": "Region",
+            "type": "string"
+          },
+          "slots": {
+            "title": "Slots",
+            "type": "integer"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To"
+          },
+          "tz": {
+            "title": "Tz",
+            "type": "string"
+          },
+          "weeks": {
+            "title": "Weeks",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "region",
+          "weeks",
+          "tz",
+          "days",
+          "cells",
+          "counts",
+          "basis",
+          "slots"
+        ],
+        "title": "HeatmapResponse",
         "type": "object"
       },
       "PlanRequest": {
@@ -480,6 +672,39 @@
         "title": "PlanWindow",
         "type": "object"
       },
+      "RankedWindow": {
+        "properties": {
+          "avg_intensity": {
+            "title": "Avg Intensity",
+            "type": "number"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "hours": {
+            "title": "Hours",
+            "type": "number"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "integer"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hours",
+          "start",
+          "end",
+          "avg_intensity",
+          "rank"
+        ],
+        "title": "RankedWindow",
+        "type": "object"
+      },
       "Savings": {
         "properties": {
           "emissions_g": {
@@ -600,13 +825,13 @@
   "paths": {
     "/grid": {
       "get": {
-        "description": "48h average carbon intensity (NESO) for GB, a region or a postcode.\n\n`source` is \"live\" or \"cached\"; the cleanest 1/4/8/12h blocks are within the next 24h.\nThe generation mix is national and only included for the national view.",
+        "description": "48h average carbon intensity (NESO) for GB, a region or a postcode.\n\n`source` is \"live\" or \"cached\"; the cleanest 1/4/8/12h blocks are within the next 24h.\n`band` is an estimated 80% band (see its label), or null without history.",
         "operationId": "grid_grid_get",
         "parameters": [
           {
-            "description": "NESO DNO region 1-14",
+            "description": "NESO DNO region 1-14 (omit for GB national)",
             "in": "query",
-            "name": "region_id",
+            "name": "region",
             "required": false,
             "schema": {
               "anyOf": [
@@ -619,12 +844,12 @@
                   "type": "null"
                 }
               ],
-              "description": "NESO DNO region 1-14",
-              "title": "Region Id"
+              "description": "NESO DNO region 1-14 (omit for GB national)",
+              "title": "Region"
             }
           },
           {
-            "description": "Outward postcode, e.g. SW1",
+            "description": "Outward postcode, e.g. SW1A or RG10",
             "in": "query",
             "name": "postcode",
             "required": false,
@@ -638,7 +863,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Outward postcode, e.g. SW1",
+              "description": "Outward postcode, e.g. SW1A or RG10",
               "title": "Postcode"
             }
           }
@@ -666,6 +891,157 @@
           }
         },
         "summary": "Grid",
+        "tags": [
+          "grid"
+        ]
+      }
+    },
+    "/grid/best-times": {
+      "get": {
+        "description": "Cleanest non-overlapping 1h/4h/8h/12h blocks in the next 48h, ranked (forecast).",
+        "operationId": "grid_best_times_grid_best_times_get",
+        "parameters": [
+          {
+            "description": "NESO DNO region 1-14 (omit for GB national)",
+            "in": "query",
+            "name": "region",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 14,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "NESO DNO region 1-14 (omit for GB national)",
+              "title": "Region"
+            }
+          },
+          {
+            "description": "Outward postcode, e.g. SW1A or RG10",
+            "in": "query",
+            "name": "postcode",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 8,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Outward postcode, e.g. SW1A or RG10",
+              "title": "Postcode"
+            }
+          },
+          {
+            "in": "query",
+            "name": "top",
+            "required": false,
+            "schema": {
+              "default": 3,
+              "maximum": 10,
+              "minimum": 1,
+              "title": "Top",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BestTimesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Grid Best Times",
+        "tags": [
+          "grid"
+        ]
+      }
+    },
+    "/grid/heatmap": {
+      "get": {
+        "description": "Median intensity by day of week x hour of day (UK time) over the last `weeks` weeks.\n\nNational uses NESO actuals; regions use NESO's forecasts (it publishes no regional actuals).",
+        "operationId": "grid_heatmap_grid_heatmap_get",
+        "parameters": [
+          {
+            "description": "NESO DNO region 1-14 (omit for GB national)",
+            "in": "query",
+            "name": "region",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 14,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "NESO DNO region 1-14 (omit for GB national)",
+              "title": "Region"
+            }
+          },
+          {
+            "in": "query",
+            "name": "weeks",
+            "required": false,
+            "schema": {
+              "default": 8,
+              "maximum": 26,
+              "minimum": 1,
+              "title": "Weeks",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeatmapResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Grid Heatmap",
         "tags": [
           "grid"
         ]

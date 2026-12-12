@@ -4,11 +4,17 @@ name: Forecast logger
 # POST /api/cron/log-forecast every 30 min, because GitHub skips scheduled runs.
 # Runs at :17/:47 (GitHub's top-of-hour slots are the most congested). The logger
 # skips if a national fetch was logged in the last 20 min, so it only writes when
-# the primary missed. Manual runs (workflow_dispatch) always log.
+# the primary missed. Manual runs (workflow_dispatch) always log, and can also
+# backfill NESO history (heatmap + uncertainty band) with "backfill_weeks".
 on:
   schedule:
     - cron: "17,47 * * * *"
   workflow_dispatch:
+    inputs:
+      backfill_weeks:
+        description: "Also backfill this many weeks of NESO history (0 = no backfill)"
+        required: false
+        default: "0"
 
 permissions:
   contents: read
@@ -36,6 +42,12 @@ jobs:
 
       - name: Apply migrations
         run: alembic -c api/alembic.ini upgrade head
+
+      - name: Backfill history (manual runs with backfill_weeks > 0)
+        if: github.event_name == 'workflow_dispatch' && inputs.backfill_weeks != '0'
+        env:
+          WEEKS: ${{ inputs.backfill_weeks }}
+        run: python -m jobs.backfill --weeks "$WEEKS"
 
       - name: Log forecast (skips if logged in the last 20 min, unless run manually)
         run: python -m jobs.forecast_logger ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}

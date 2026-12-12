@@ -17,6 +17,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -33,14 +34,21 @@ def _uuid() -> str:
 class ForecastLog(Base):
     """Every forecast slot we fetch, with its fetch time.
 
-    Comparing `forecast` against the later `actual` by lead time gives the measured
-    forecast-error profile σ(h) used for whole-run confidence.
+    provider "neso": a live 48h forecast as fetched (one row per slot per fetch). Comparing
+    `forecast` against the later `actual` by lead time gives the measured forecast-error
+    profile σ(h) used for whole-run confidence. Regional fetches are kept 3 days.
+    provider "neso-history": one row per slot from NESO's historical endpoint (its final
+    forecast and, nationally, the actual), refreshed in place; lead_minutes is NULL because
+    NESO does not say how far ahead that forecast was made. Feeds the heatmap and the band.
     """
 
     __tablename__ = "forecast_log"
     __table_args__ = (
         UniqueConstraint("region", "fetched_at", "slot_from", name="uq_forecast_log_fetch_slot"),
         Index("ix_forecast_log_region_slot", "region", "slot_from"),
+        Index("ix_forecast_log_provider_region_fetched", "provider", "region", "fetched_at"),
+        Index("uq_forecast_log_history_slot", "region", "slot_from", unique=True,
+              postgresql_where=text("provider = 'neso-history'"), sqlite_where=text("provider = 'neso-history'")),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -49,14 +57,15 @@ class ForecastLog(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     slot_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     slot_to: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    lead_minutes: Mapped[int] = mapped_column(Integer)  # slot_from - fetched_at, floored at 0
+    lead_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # slot_from - fetched_at, >= 0
     forecast: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     actual: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     intensity_index: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
 
 
 class GenerationMix(Base):
-    """GB generation mix by fuel at each logger run (NESO /generation, national only)."""
+    """Generation mix by fuel at each logger run: national (NESO /generation) and each
+    region (first slot of NESO's regional forecast; kept 3 days)."""
 
     __tablename__ = "generation_mix"
     __table_args__ = (
@@ -66,7 +75,7 @@ class GenerationMix(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     provider: Mapped[str] = mapped_column(String(32), default="neso")
-    region: Mapped[str] = mapped_column(String(64))  # "national"
+    region: Mapped[str] = mapped_column(String(64))  # "national" or "region:13"
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     fuel: Mapped[str] = mapped_column(String(32))
     percent: Mapped[float] = mapped_column(Float)

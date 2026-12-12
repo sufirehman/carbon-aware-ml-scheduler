@@ -16,9 +16,51 @@ export interface paths {
          * @description 48h average carbon intensity (NESO) for GB, a region or a postcode.
          *
          *     `source` is "live" or "cached"; the cleanest 1/4/8/12h blocks are within the next 24h.
-         *     The generation mix is national and only included for the national view.
+         *     `band` is an estimated 80% band (see its label), or null without history.
          */
         get: operations["grid_grid_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/grid/best-times": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Grid Best Times
+         * @description Cleanest non-overlapping 1h/4h/8h/12h blocks in the next 48h, ranked (forecast).
+         */
+        get: operations["grid_best_times_grid_best_times_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/grid/heatmap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Grid Heatmap
+         * @description Median intensity by day of week x hour of day (UK time) over the last `weeks` weeks.
+         *
+         *     National uses NESO actuals; regions use NESO's forecasts (it publishes no regional actuals).
+         */
+        get: operations["grid_heatmap_grid_heatmap_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -73,6 +115,22 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** BestTimesResponse */
+        BestTimesResponse: {
+            /** Blocks */
+            blocks: {
+                [key: string]: components["schemas"]["RankedWindow"][];
+            };
+            /** Detail */
+            detail?: string | null;
+            /** Region */
+            region: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "live" | "cached";
+        };
         /** CleanWindow */
         CleanWindow: {
             /** Avg Intensity */
@@ -98,6 +156,22 @@ export interface components {
             /** To */
             to: string;
         };
+        /**
+         * ErrorBand
+         * @description Estimated band: forecast x (1 + low) .. forecast x (1 + high).
+         */
+        ErrorBand: {
+            /** High */
+            high: number;
+            /** Label */
+            label: string;
+            /** Low */
+            low: number;
+            /** N */
+            n: number;
+            /** Weeks */
+            weeks: number;
+        };
         /** ForecastMeta */
         ForecastMeta: {
             /** Detail */
@@ -116,6 +190,7 @@ export interface components {
          * @description Also the shape of the web app's GET /api/snapshot.
          */
         GridResponse: {
+            band?: components["schemas"]["ErrorBand"] | null;
             /** Cleanest */
             cleanest: {
                 [key: string]: components["schemas"]["CleanWindow"] | null;
@@ -164,6 +239,32 @@ export interface components {
             status: "ok";
             /** Version */
             version: string;
+        };
+        /** HeatmapResponse */
+        HeatmapResponse: {
+            /** Basis */
+            basis: ("actual" | "forecast") | null;
+            /**
+             * Cells
+             * @description cells[day][hour], day 0 = Monday, UK local time
+             */
+            cells: (number | null)[][];
+            /** Counts */
+            counts: number[][];
+            /** Days */
+            days: string[];
+            /** From */
+            from?: string | null;
+            /** Region */
+            region: string;
+            /** Slots */
+            slots: number;
+            /** To */
+            to?: string | null;
+            /** Tz */
+            tz: string;
+            /** Weeks */
+            weeks: number;
         };
         /** PlanRequest */
         PlanRequest: {
@@ -252,6 +353,19 @@ export interface components {
             /** Start */
             start: string;
         };
+        /** RankedWindow */
+        RankedWindow: {
+            /** Avg Intensity */
+            avg_intensity: number;
+            /** End */
+            end: string;
+            /** Hours */
+            hours: number;
+            /** Rank */
+            rank: number;
+            /** Start */
+            start: string;
+        };
         /** Savings */
         Savings: {
             /** Emissions G */
@@ -297,9 +411,9 @@ export interface operations {
     grid_grid_get: {
         parameters: {
             query?: {
-                /** @description NESO DNO region 1-14 */
-                region_id?: number | null;
-                /** @description Outward postcode, e.g. SW1 */
+                /** @description NESO DNO region 1-14 (omit for GB national) */
+                region?: number | null;
+                /** @description Outward postcode, e.g. SW1A or RG10 */
                 postcode?: string | null;
             };
             header?: never;
@@ -315,6 +429,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GridResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    grid_best_times_grid_best_times_get: {
+        parameters: {
+            query?: {
+                /** @description NESO DNO region 1-14 (omit for GB national) */
+                region?: number | null;
+                /** @description Outward postcode, e.g. SW1A or RG10 */
+                postcode?: string | null;
+                top?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BestTimesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    grid_heatmap_grid_heatmap_get: {
+        parameters: {
+            query?: {
+                /** @description NESO DNO region 1-14 (omit for GB national) */
+                region?: number | null;
+                weeks?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeatmapResponse"];
                 };
             };
             /** @description Validation Error */

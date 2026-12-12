@@ -34,9 +34,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<Health>("/health"),
-  grid: (params: { region_id?: number; postcode?: string } = {}) => {
+  grid: (params: { region?: number; postcode?: string } = {}) => {
     const q = new URLSearchParams();
-    if (params.region_id) q.set("region_id", String(params.region_id));
+    if (params.region) q.set("region", String(params.region));
     if (params.postcode) q.set("postcode", params.postcode);
     const qs = q.toString();
     return request<GridResponse>(`/grid${qs ? `?${qs}` : ""}`);
