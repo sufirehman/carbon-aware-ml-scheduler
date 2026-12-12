@@ -6,18 +6,30 @@ import { LineChart } from "echarts/charts";
 import { GridComponent, MarkAreaComponent, MarkLineComponent, TooltipComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 import type { Slot } from "@/lib/api";
-import { slotValue } from "@/lib/grid-math";
+import { bandOf, slotValue } from "@/lib/grid-math";
 import { fmtDayTime, fmtTime } from "@/lib/format";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, MarkAreaComponent, MarkLineComponent, SVGRenderer]);
 
 // Design tokens (validated pair: forecast blue + brand green, see dataviz check in docs).
-const FORECAST = "#1d4ed8";
-const BRAND = "#15803d";
-const BRAND_TINT = "rgba(21, 128, 61, 0.12)";
-const INK = "#0b1220";
-const INK_2 = "#4b5563";
-const LINE = "#e6e8ec";
+export const CHART = {
+  forecast: "#1d4ed8",
+  bandFill: "rgba(29, 78, 216, 0.14)",
+  brand: "#15803d",
+  brandTint: "rgba(21, 128, 61, 0.14)",
+  danger: "#b91c1c",
+  ink: "#0b1220",
+  ink2: "#4b5563",
+  line: "#e6e8ec",
+};
+
+export function chartFonts() {
+  const css = getComputedStyle(document.documentElement);
+  return {
+    mono: `${css.getPropertyValue("--font-plex-mono").trim() || "ui-monospace"}, monospace`,
+    sans: `${css.getPropertyValue("--font-plex-sans").trim() || "system-ui"}, sans-serif`,
+  };
+}
 
 export interface Highlight {
   start: number;
@@ -25,10 +37,26 @@ export interface Highlight {
   label: string;
 }
 
+export interface TimeDomain {
+  min: number;
+  max: number;
+}
+
+/** The x range an intensity chart uses for these slots (so a price panel can share it). */
+export function domainOf(slots: Slot[], now: number): TimeDomain {
+  return {
+    min: slots.length ? Math.max(now, Date.parse(slots[0].from)) : now,
+    max: slots.length ? Date.parse(slots[slots.length - 1].to) : now,
+  };
+}
+
 export function IntensityChart({
   slots,
   now,
   highlight,
+  highlights,
+  band,
+  deadline,
   height = 280,
   compact = false,
   ariaLabel,
@@ -36,6 +64,11 @@ export function IntensityChart({
   slots: Slot[];
   now: number;
   highlight?: Highlight | null;
+  /** Several shaded spans (e.g. a split plan's run segments). */
+  highlights?: Highlight[];
+  /** Relative error band: value x (1 + low) .. value x (1 + high). */
+  band?: { low: number; high: number } | null;
+  deadline?: number | null;
   height?: number;
   /** Strip mode: no y-axis, relative x labels (Now, +12h ...). */
   compact?: boolean;
@@ -47,47 +80,84 @@ export function IntensityChart({
     const el = ref.current;
     if (!el) return;
     const chart = echarts.init(el, undefined, { renderer: "svg" });
-    const css = getComputedStyle(document.documentElement);
-    const mono = `${css.getPropertyValue("--font-plex-mono").trim() || "ui-monospace"}, monospace`;
-    const sans = `${css.getPropertyValue("--font-plex-sans").trim() || "system-ui"}, sans-serif`;
+    const { mono, sans } = chartFonts();
+    const { min: xMin, max: xMax } = domainOf(slots, now);
 
     // Plot each slot at its midpoint; the first point is clamped to "now".
-    const data = slots.map((s, i) => {
-      const t = i === 0 ? Math.max(now, Date.parse(s.from)) : (Date.parse(s.from) + Date.parse(s.to)) / 2;
-      return { value: [t, slotValue(s)], kind: s.actual != null ? "actual" : "forecast", slot: s };
-    });
-    const xMin = data.length ? (data[0].value[0] as number) : now;
-    const xMax = slots.length ? Date.parse(slots[slots.length - 1].to) : now;
-    // Strip mode plots hours from now on a value axis, so ticks land on Now, +12h, +24h ...
     const X = (t: number) => (compact ? (t - now) / 3600_000 : t);
-    for (const d of data) d.value[0] = X(d.value[0] as number);
+    const points = slots.map((s, i) => {
+      const t = i === 0 ? xMin : (Date.parse(s.from) + Date.parse(s.to)) / 2;
+      return { t: X(t), v: slotValue(s), s };
+    });
+    const data = points.map((p) => ({ value: [p.t, p.v], kind: p.s.actual != null ? "actual" : "forecast", slot: p.s }));
+    const bands = band ? points.map((p) => (p.v == null ? null : bandOf(p.v, band))) : null;
+
+    const spans = [...(highlights ?? []), ...(highlight ? [highlight] : [])];
+    const marks: object[] = [{ xAxis: X(Math.max(now, xMin)), lineStyle: { color: CHART.ink, type: "dashed", width: 1 } }];
+    if (deadline != null && deadline <= xMax) {
+      marks.push({
+        xAxis: X(deadline),
+        lineStyle: { color: CHART.danger, type: "dashed", width: 2 },
+        label: { show: !compact, formatter: "deadline", position: "insideEndTop", color: CHART.danger, fontFamily: mono, fontSize: 12 },
+      });
+    }
+
+    const bandSeries = bands
+      ? [
+          {
+            type: "line",
+            name: "band-low",
+            stack: "band",
+            data: points.map((p, i) => [p.t, bands[i]?.[0] ?? null]),
+            showSymbol: false,
+            smooth: 0.25,
+            lineStyle: { opacity: 0 },
+            silent: true,
+            tooltip: { show: false },
+          },
+          {
+            type: "line",
+            name: "band",
+            stack: "band",
+            data: points.map((p, i) => [p.t, bands[i] ? bands[i]![1] - bands[i]![0] : null]),
+            showSymbol: false,
+            smooth: 0.25,
+            lineStyle: { opacity: 0 },
+            areaStyle: { color: CHART.bandFill },
+            silent: true,
+            tooltip: { show: false },
+          },
+        ]
+      : [];
 
     chart.setOption({
       animation: false,
-      textStyle: { fontFamily: sans, color: INK_2 },
+      textStyle: { fontFamily: sans, color: CHART.ink2 },
       grid: compact ? { left: 4, right: 16, top: 8, bottom: 28 } : { left: 48, right: 16, top: 40, bottom: 32 },
       tooltip: {
         trigger: "axis",
-        axisPointer: { type: "line", lineStyle: { color: INK_2, width: 1 } },
-        borderColor: LINE,
-        textStyle: { color: INK, fontFamily: sans, fontSize: 13 },
-        formatter: (params: { data: { slot: Slot; kind: string } }[]) => {
-          const p = params[0]?.data;
+        axisPointer: { type: "line", lineStyle: { color: CHART.ink2, width: 1 } },
+        borderColor: CHART.line,
+        textStyle: { color: CHART.ink, fontFamily: sans, fontSize: 13 },
+        formatter: (params: { seriesName: string; data: { slot: Slot; kind: string } }[]) => {
+          const p = params.find((x) => x.seriesName === "Average intensity")?.data;
           if (!p) return "";
           const v = slotValue(p.slot);
+          const b = band && v != null ? bandOf(v, band) : null;
           return `<div style="font-family:${mono}">${fmtDayTime(p.slot.from)}–${fmtTime(p.slot.to)}</div>
-            <div><b style="font-family:${mono}">${v == null ? "–" : Math.round(v)}</b> gCO₂/kWh · ${p.kind}</div>`;
+            <div><b style="font-family:${mono}">${v == null ? "–" : Math.round(v)}</b> gCO₂/kWh · ${p.kind}</div>
+            ${b ? `<div style="color:${CHART.ink2}">band <span style="font-family:${mono}">${Math.round(b[0])}–${Math.round(b[1])}</span> · estimated</div>` : ""}`;
         },
       },
       xAxis: {
         type: compact ? "value" : "time",
         min: X(xMin),
         max: compact ? Math.max(48, X(xMax)) : xMax,
-        axisLine: { lineStyle: { color: LINE } },
+        axisLine: { lineStyle: { color: CHART.line } },
         axisTick: { show: false },
         splitLine: { show: false },
         axisLabel: {
-          color: INK_2,
+          color: CHART.ink2,
           fontFamily: mono,
           fontSize: 12,
           hideOverlap: true,
@@ -101,11 +171,12 @@ export function IntensityChart({
         min: 0,
         name: compact ? undefined : "gCO₂/kWh",
         nameGap: 16,
-        nameTextStyle: { color: INK_2, fontFamily: mono, fontSize: 12, align: "right" },
-        axisLabel: { color: INK_2, fontFamily: mono, fontSize: 12 },
-        splitLine: { lineStyle: { color: LINE } },
+        nameTextStyle: { color: CHART.ink2, fontFamily: mono, fontSize: 12, align: "right" },
+        axisLabel: { color: CHART.ink2, fontFamily: mono, fontSize: 12 },
+        splitLine: { lineStyle: { color: CHART.line } },
       },
       series: [
+        ...bandSeries,
         {
           type: "line",
           name: "Average intensity",
@@ -113,33 +184,25 @@ export function IntensityChart({
           showSymbol: false,
           symbolSize: 8,
           smooth: 0.25,
-          lineStyle: { color: FORECAST, width: 2 },
-          itemStyle: { color: FORECAST },
-          areaStyle: { color: "rgba(29, 78, 216, 0.06)" },
-          markArea: highlight
+          lineStyle: { color: CHART.forecast, width: 2 },
+          itemStyle: { color: CHART.forecast },
+          markArea: spans.length
             ? {
                 silent: true,
-                itemStyle: { color: BRAND_TINT },
+                itemStyle: { color: CHART.brandTint },
                 label: {
                   show: !compact,
                   position: "insideTopLeft",
                   offset: [6, 4],
-                  color: BRAND,
+                  color: CHART.brand,
                   fontFamily: sans,
                   fontSize: 12,
                   fontWeight: 600,
-                  formatter: highlight.label,
                 },
-                data: [[{ xAxis: X(highlight.start) }, { xAxis: X(highlight.end) }]],
+                data: spans.map((h) => [{ xAxis: X(h.start), name: h.label }, { xAxis: X(h.end) }]),
               }
             : undefined,
-          markLine: {
-            silent: true,
-            symbol: "none",
-            lineStyle: { color: INK, type: "dashed", width: 1 },
-            label: { show: false },
-            data: [{ xAxis: X(Math.max(now, xMin)) }],
-          },
+          markLine: { silent: true, symbol: "none", label: { show: false }, data: marks },
         },
       ],
     });
@@ -150,7 +213,41 @@ export function IntensityChart({
       ro.disconnect();
       chart.dispose();
     };
-  }, [slots, now, highlight, compact]);
+  }, [slots, now, highlight, highlights, band, deadline, compact]);
 
   return <div ref={ref} role="img" aria-label={ariaLabel} style={{ height }} className="w-full" />;
+}
+
+/** Legend for the intensity chart: identity never by colour alone. */
+export function ChartLegend({ band, clean, plan, deadline }: { band?: boolean; clean?: string; plan?: boolean; deadline?: boolean }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-ink-2">
+      <span className="inline-flex items-center gap-2">
+        <span className="h-0.5 w-5 rounded bg-forecast" aria-hidden /> Forecast
+      </span>
+      {band && (
+        <span className="inline-flex items-center gap-2">
+          <span className="h-3 w-5 rounded-sm bg-forecast/15" aria-hidden /> Uncertainty band (estimated)
+        </span>
+      )}
+      {clean && (
+        <span className="inline-flex items-center gap-2">
+          <span className="h-3 w-5 rounded-sm bg-brand/15" aria-hidden /> {clean}
+        </span>
+      )}
+      {plan && (
+        <span className="inline-flex items-center gap-2">
+          <span className="h-3 w-5 rounded-sm bg-brand/15" aria-hidden /> Run segments
+        </span>
+      )}
+      {deadline && (
+        <span className="inline-flex items-center gap-2">
+          <span className="h-0 w-5 border-t-2 border-dashed border-danger" aria-hidden /> Deadline
+        </span>
+      )}
+      <span className="inline-flex items-center gap-2">
+        <span className="h-3 w-0 border-l border-dashed border-ink" aria-hidden /> Now
+      </span>
+    </div>
+  );
 }

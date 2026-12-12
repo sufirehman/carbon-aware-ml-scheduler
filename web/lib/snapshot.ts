@@ -50,20 +50,56 @@ export function cleanestWindow(view: GridView, hours: number, withinHours = 24) 
 
 type State = { status: "loading" } | { status: "error"; error: string } | { status: "ready"; view: GridView };
 
-export function useGridSnapshot(): State {
+/** GridResponse plus the region id the route resolved (null for national). */
+export type RegionalSnapshot = GridResponse & { region_id?: number | null };
+
+/**
+ * `query` is "" (national), "region=13" or "postcode=SW1A". Refetches when it changes.
+ */
+export function useGridSnapshot(query = ""): State {
   const [state, setState] = useState<State>({ status: "loading" });
   useEffect(() => {
     let cancelled = false;
-    fetch(SNAPSHOT_URL, { cache: "no-store" })
-      .then((r) => {
-        if (!r.ok) throw new Error(`${SNAPSHOT_URL}: HTTP ${r.status}`);
-        return r.json() as Promise<GridResponse>;
+    setState({ status: "loading" });
+    const url = query ? `${SNAPSHOT_URL}?${query}` : SNAPSHOT_URL;
+    fetch(url, { cache: "no-store" })
+      .then(async (r) => {
+        const body = await r.json().catch(() => null);
+        if (!r.ok) throw new Error(body?.error ?? `${SNAPSHOT_URL}: HTTP ${r.status}`);
+        return body as RegionalSnapshot;
       })
       .then((snap) => !cancelled && setState({ status: "ready", view: viewOf(snap) }))
       .catch((e: Error) => !cancelled && setState({ status: "error", error: e.message }));
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [query]);
+  return state;
+}
+
+export type JsonState<T> = { status: "idle" | "loading" } | { status: "error"; error: string } | { status: "ready"; data: T };
+
+/** GET a JSON route; `url` null means "nothing to fetch" (idle). */
+export function useJson<T>(url: string | null): JsonState<T> {
+  const [state, setState] = useState<JsonState<T>>({ status: url ? "loading" : "idle" });
+  useEffect(() => {
+    if (!url) {
+      setState({ status: "idle" });
+      return;
+    }
+    let cancelled = false;
+    setState({ status: "loading" });
+    fetch(url, { cache: "no-store" })
+      .then(async (r) => {
+        const body = await r.json().catch(() => null);
+        if (!r.ok) throw new Error(body?.error ?? `HTTP ${r.status}`);
+        return body as T;
+      })
+      .then((data) => !cancelled && setState({ status: "ready", data }))
+      .catch((e: Error) => !cancelled && setState({ status: "error", error: e.message }));
+    return () => {
+      cancelled = true;
+    };
+  }, [url]);
   return state;
 }

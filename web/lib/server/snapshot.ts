@@ -1,14 +1,24 @@
 import "server-only";
 
-import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
+import type { NeonQueryFunction } from "@neondatabase/serverless";
 import { cacheLife } from "next/cache";
-import type { GridResponse, Slot } from "@/lib/api";
+import type { ErrorBand, GridResponse, Slot } from "@/lib/api";
 import { cleanestWindows, futureSlots, isoSeconds, slotValue } from "@/lib/grid-math";
+import { NATIONAL_NAME, regionName } from "@/lib/regions";
+import { sqlFor, UTC } from "./db";
 // One real snapshot (captured by the forecast logger), bundled into the server build.
 import bundledFallback from "@/public/snapshot-fallback.json";
 
 const SIGNAL = "Average carbon intensity (NESO)";
-const REGION = "GB (national)";
+const BAND_WEEKS = 8;
+/** Same wording as camltc.grid.BAND_LABEL. */
+const bandLabel = (n: number, regional: boolean) =>
+  `estimated · 80% band from NESO forecast vs actual over the last ${BAND_WEEKS} weeks (n=${n} half-hours). ` +
+  "This is short-lead error and likely understates uncertainty 24-48h ahead; measured by lead time in Phase 2." +
+  (regional ? " National error profile applied: NESO publishes no regional actuals." : "");
+
+/** forecast_log / generation_mix key: "national" or "region:13". */
+const regionKey = (region: number | null) => (region == null ? "national" : `region:${region}`);
 
 interface ForecastRow {
   slot_from: string;
@@ -19,7 +29,10 @@ interface ForecastRow {
   fetched_at: string;
 }
 
-type Meta = Pick<GridResponse, "source" | "detail" | "fetched_at" | "generation_mix">;
+type Meta = Pick<GridResponse, "source" | "detail" | "fetched_at" | "generation_mix"> & {
+  region: string;
+  band?: ErrorBand | null;
+};
 
 /** Timestamps are never shifted: only slots that have not ended yet are kept. */
 function summarise(slots: Slot[], now: number, meta: Meta): GridResponse {
@@ -27,7 +40,7 @@ function summarise(slots: Slot[], now: number, meta: Meta): GridResponse {
   const first = future[0];
   const kind = first?.actual != null ? "actual" : "forecast";
   return {
-    region: REGION,
+    band: null,
     signal: SIGNAL,
     ...meta,
     generated_at: isoSeconds(now),
@@ -38,15 +51,14 @@ function summarise(slots: Slot[], now: number, meta: Meta): GridResponse {
   };
 }
 
-const UTC = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
-
-/** Latest national generation mix (jobs/forecast_logger.py logs it with each forecast). */
-async function latestMix(sql: NeonQueryFunction<false, false>): Promise<Record<string, number> | null> {
+/** Latest generation mix for the region (the loggers log it with each forecast). */
+async function latestMix(sql: NeonQueryFunction<false, false>, key: string): Promise<Record<string, number> | null> {
   try {
     const rows = (await sql.query(
       `SELECT fuel, percent FROM generation_mix
-       WHERE region = 'national'
-         AND fetched_at = (SELECT max(fetched_at) FROM generation_mix WHERE region = 'national')`,
+       WHERE region = $1
+         AND fetched_at = (SELECT max(fetched_at) FROM generation_mix WHERE region = $1)`,
+      [key],
     )) as { fuel: string; percent: number }[];
     return rows.length ? Object.fromEntries(rows.map((r) => [r.fuel, r.percent])) : null;
   } catch {
@@ -54,18 +66,39 @@ async function latestMix(sql: NeonQueryFunction<false, false>): Promise<Record<s
   }
 }
 
-/** Latest national fw48h forecast from forecast_log (written every 30 min by jobs/forecast_logger.py). */
-async function fromDatabase(url: string, now: number): Promise<GridResponse | null> {
-  // Keep Next's fetch cache out of it: the driver talks HTTP via fetch, and those responses would
-  // otherwise be cached (15 min by default, persisting across builds) under loadSnapshot's own lifetime.
-  const sql = neon(url, { fetchOptions: { cache: "no-store" } });
+/** The uncertainty band from national history (forecast vs actual), or null without enough of it. */
+async function errorBand(sql: NeonQueryFunction<false, false>, regional: boolean): Promise<ErrorBand | null> {
+  try {
+    const rows = (await sql.query(
+      `SELECT percentile_cont(0.1) WITHIN GROUP (ORDER BY (actual - forecast) / forecast) AS low,
+              percentile_cont(0.9) WITHIN GROUP (ORDER BY (actual - forecast) / forecast) AS high,
+              count(*)::int AS n
+       FROM forecast_log
+       WHERE provider = 'neso-history' AND region = 'national' AND forecast > 0 AND actual IS NOT NULL
+         AND slot_from >= now() - make_interval(weeks => $1)`,
+      [BAND_WEEKS],
+    )) as { low: number | null; high: number | null; n: number }[];
+    const r = rows[0];
+    if (!r || r.n < 48 || r.low == null || r.high == null) return null;
+    const round = (v: number) => Math.round(Number(v) * 10_000) / 10_000;
+    return { low: round(r.low), high: round(r.high), n: r.n, weeks: BAND_WEEKS, label: bandLabel(r.n, regional) };
+  } catch {
+    return null; // the band is secondary
+  }
+}
+
+/** Latest fw48h forecast for the region from forecast_log (logged every 30 min). */
+async function fromDatabase(url: string, now: number, region: number | null): Promise<GridResponse | null> {
+  const sql = sqlFor(url);
+  const key = regionKey(region);
   const rows = (await sql.query(
     `SELECT ${UTC("slot_from")} AS slot_from, ${UTC("slot_to")} AS slot_to,
             forecast, actual, intensity_index, ${UTC("fetched_at")} AS fetched_at
      FROM forecast_log
-     WHERE provider = 'neso' AND region = 'national'
-       AND fetched_at = (SELECT max(fetched_at) FROM forecast_log WHERE provider = 'neso' AND region = 'national')
+     WHERE provider = 'neso' AND region = $1
+       AND fetched_at = (SELECT max(fetched_at) FROM forecast_log WHERE provider = 'neso' AND region = $1)
      ORDER BY slot_from`,
+    [key],
   )) as ForecastRow[];
   if (rows.length === 0) return null;
   const fetchedAt = rows[0].fetched_at;
@@ -76,11 +109,14 @@ async function fromDatabase(url: string, now: number): Promise<GridResponse | nu
     actual: r.actual,
     index: r.intensity_index,
   }));
+  const [mix, band] = await Promise.all([latestMix(sql, key), errorBand(sql, region != null)]);
   return summarise(slots, now, {
+    region: regionName(region),
     source: "live",
     fetched_at: fetchedAt,
     detail: `logged NESO forecast · fetched ${fetchedAt.slice(11, 16)} UTC`,
-    generation_mix: await latestMix(sql),
+    generation_mix: mix,
+    band,
   });
 }
 
@@ -88,29 +124,35 @@ async function fromDatabase(url: string, now: number): Promise<GridResponse | nu
  * The bundled snapshot with its real timestamps, labelled "cached". Once its 48 hours have
  * passed it has no future slots and the pages say live data is unavailable.
  */
-function fromFallback(now: number, reason: string): GridResponse {
+function fromFallback(now: number, reason: string, region: number | null): GridResponse {
   const snap = bundledFallback as unknown as GridResponse;
   const captured = snap.fetched_at ?? snap.generated_at;
   console.warn(`snapshot: using bundled fallback (${reason})`);
+  // The bundled snapshot is national only: say so rather than label it as the region asked for.
+  const regional = region != null ? ` (national data: ${regionName(region)} unavailable)` : "";
   return summarise(snap.slots, now, {
+    region: NATIONAL_NAME,
     source: "cached",
     fetched_at: captured,
-    detail: `cached · bundled snapshot captured ${captured.slice(0, 16).replace("T", " ")} UTC`,
+    detail: `cached · bundled snapshot captured ${captured.slice(0, 16).replace("T", " ")} UTC${regional}`,
     generation_mix: snap.generation_mix ?? null,
   });
 }
 
-/** Cached for 5 minutes. A fallback is cached only briefly, so the database is retried soon. */
-export async function loadSnapshot(): Promise<GridResponse> {
+/**
+ * National (region null) or one of the 14 regions. Cached for 5 minutes per region. A fallback
+ * is cached only briefly, so the database is retried soon.
+ */
+export async function loadSnapshot(region: number | null = null): Promise<GridResponse> {
   "use cache";
   const now = Date.now();
   const url = process.env.DATABASE_URL;
   if (!url) {
     cacheLife("seconds");
-    return fromFallback(now, "DATABASE_URL is not set");
+    return fromFallback(now, "DATABASE_URL is not set", region);
   }
   try {
-    const snap = await fromDatabase(url, now);
+    const snap = await fromDatabase(url, now, region);
     if (snap && snap.slots.length > 0) {
       cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
       return snap;
@@ -121,10 +163,10 @@ export async function loadSnapshot(): Promise<GridResponse> {
       // so report its fetch time rather than the older bundled one.
       return { ...snap, source: "cached", detail: `cached · last logged forecast ${snap.fetched_at}` };
     }
-    return fromFallback(now, "forecast_log is empty");
+    return fromFallback(now, "forecast_log has no forecast for this region", region);
   } catch (e) {
     cacheLife("seconds");
     // Never log the error object itself: driver errors can echo connection details.
-    return fromFallback(now, `database unreachable: ${e instanceof Error ? e.name : "error"}`);
+    return fromFallback(now, `database unreachable: ${e instanceof Error ? e.name : "error"}`, region);
   }
 }

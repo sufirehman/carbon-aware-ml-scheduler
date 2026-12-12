@@ -10,6 +10,13 @@ export type CleanWindow = components["schemas"]["CleanWindow"];
 export type PlanRequest = components["schemas"]["PlanRequest"];
 export type PlanResponse = components["schemas"]["PlanResponse"];
 export type Health = components["schemas"]["Health"];
+export type ErrorBand = components["schemas"]["ErrorBand"];
+export type HeatmapResponse = components["schemas"]["HeatmapResponse"];
+export type PricesResponse = components["schemas"]["PricesResponse"];
+export type PriceSlot = components["schemas"]["PriceSlot"];
+export type HardwareResponse = components["schemas"]["HardwareResponse"];
+export type HardwareItem = components["schemas"]["HardwareItem"];
+export type PlanOption = components["schemas"]["PlanOption"];
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -42,4 +49,5 @@ export const api = {
     return request<GridResponse>(`/grid${qs ? `?${qs}` : ""}`);
   },
   plan: (body: PlanRequest) => request<PlanResponse>("/plan", { method: "POST", body: JSON.stringify(body) }),
+  hardware: () => request<HardwareResponse>("/hardware"),
 };

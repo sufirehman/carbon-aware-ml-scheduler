@@ -36,6 +36,9 @@ const FLOAT8 = 701;
 function fakeNeon() {
   return vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
     const { query } = JSON.parse(String(init?.body)) as { query: string };
+    if (query.includes("percentile_cont")) {
+      return neonResponse([["low", FLOAT8], ["high", FLOAT8], ["n", FLOAT8]], [["-0.07021", "0.12198", "2669"]]);
+    }
     if (query.includes("FROM forecast_log")) {
       const slots = [0, 1, 2, 3].map((i) => {
         const from = new Date(Date.UTC(2026, 11, 11, 13, 0) + i * 1800_000);
@@ -75,7 +78,7 @@ describe("loadSnapshot from Neon", () => {
 
     await loadSnapshot();
 
-    expect(fetchMock).toHaveBeenCalledTimes(2); // forecast + generation mix
+    expect(fetchMock).toHaveBeenCalledTimes(3); // forecast + generation mix + error band
     for (const [, init] of fetchMock.mock.calls) {
       expect(init?.cache, "a Neon query would be cached by Next's fetch cache").toBe("no-store");
     }
@@ -108,7 +111,23 @@ describe("loadSnapshot from Neon", () => {
     ]);
     expect(snap.current).toMatchObject({ intensity: 180, kind: "forecast" });
     expect(snap.generation_mix).toEqual({ wind: 40.5, gas: 30 });
+    expect(snap.region).toBe("GB (national)");
+    expect(snap.band).toMatchObject({ low: -0.0702, high: 0.122, n: 2669, weeks: 8 });
+    expect(snap.band?.label).toContain("short-lead error and likely understates uncertainty 24-48h ahead");
+    expect(snap.band?.label).not.toContain("regional");
     expect(cacheLife).toHaveBeenCalledWith(expect.objectContaining({ revalidate: 300 }));
+  });
+
+  it("reads a region's own forecast and mix, and notes the national error profile", async () => {
+    const fetchMock = fakeNeon();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("DATABASE_URL", FAKE_URL);
+    const snap = await loadSnapshot(13);
+    expect(snap.region).toBe("London");
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as { query: string; params: unknown[] });
+    expect(bodies.find((b) => b.query.includes("FROM forecast_log") && !b.query.includes("percentile"))!.params).toEqual(["region:13"]);
+    expect(bodies.find((b) => b.query.includes("FROM generation_mix"))!.params).toEqual(["region:13"]);
+    expect(snap.band?.label).toContain("National error profile applied");
   });
 });
 
@@ -134,6 +153,7 @@ describe("loadSnapshot fallback", () => {
     const snap = await loadSnapshot();
 
     expect(snap.source).toBe("cached");
+    expect(snap.band).toBeNull();
     expect(snap.slots).toEqual([]);
     expect(snap.current).toBeNull();
     expect(snap.fetched_at).toBe(bundled.fetched_at);

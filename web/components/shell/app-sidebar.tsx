@@ -42,9 +42,9 @@ export function SidebarView({ pathname }: { pathname: string | null }) {
           })}
         </nav>
         <div className="mt-8 rounded-xl border border-line bg-page p-4 text-sm">
-          <div className="font-semibold text-ink">Region</div>
-          <div className="mt-1 text-ink-2">GB (national)</div>
-          <div className="mt-1 font-mono text-[13px] leading-relaxed text-ink-2">NESO · average intensity</div>
+          <div className="font-semibold text-ink">Carbon signal</div>
+          <div className="mt-1 text-ink-2">Average intensity, not marginal</div>
+          <div className="mt-1 font-mono text-[13px] leading-relaxed text-ink-2">NESO Carbon Intensity API</div>
         </div>
       </aside>
 

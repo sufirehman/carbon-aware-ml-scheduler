@@ -46,3 +46,46 @@ export function cleanestWindows(slots: Slot[], now: number): Record<string, Clea
     }),
   );
 }
+
+export interface RankedBlock {
+  hours: number;
+  start: number;
+  end: number;
+  avg: number;
+  rank: number;
+}
+
+/**
+ * Cleanest non-overlapping blocks of `hours` in the next `withinHours`, ranked (greedy: cleanest
+ * first, then the cleanest that overlaps none chosen). Same as camltc.grid.best_times.
+ */
+export function bestTimes(slots: Slot[], hours: number, now: number, top = 3, withinHours = 48): RankedBlock[] {
+  const usable = futureSlots(slots, now).filter((s) => Date.parse(s.from) < now + withinHours * 3600_000);
+  const size = Math.max(1, Math.ceil((hours * 60) / 30));
+  const candidates: { i: number; avg: number }[] = [];
+  for (let i = 0; i + size <= usable.length; i++) {
+    const vals = usable.slice(i, i + size).map(slotValue);
+    if (vals.some((v) => v == null)) continue;
+    candidates.push({ i, avg: (vals as number[]).reduce((a, b) => a + b, 0) / size });
+  }
+  candidates.sort((a, b) => a.avg - b.avg || a.i - b.i);
+  const taken: [number, number][] = [];
+  const out: RankedBlock[] = [];
+  for (const c of candidates) {
+    const j = c.i + size - 1;
+    if (taken.some(([s, e]) => c.i <= e && s <= j)) continue;
+    taken.push([c.i, j]);
+    out.push({
+      hours,
+      start: Math.max(Date.parse(usable[c.i].from), now),
+      end: Date.parse(usable[j].to),
+      avg: Math.round(c.avg * 10) / 10,
+      rank: out.length + 1,
+    });
+    if (out.length === top) break;
+  }
+  return out;
+}
+
+/** Band bounds for a slot value: value x (1 + low) .. value x (1 + high), floored at 0. */
+export const bandOf = (v: number, band: { low: number; high: number }) => [Math.max(0, v * (1 + band.low)), v * (1 + band.high)];
