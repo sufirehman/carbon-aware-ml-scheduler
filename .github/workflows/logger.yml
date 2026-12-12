@@ -1,10 +1,13 @@
 name: Forecast logger
 
-# Every 30 min: log the NESO fw48h forecast to Postgres (Neon main).
-# The web app reads the latest logged forecast through GET /api/snapshot.
+# BACKUP forecast logger. The primary is cron-job.org calling the web app's
+# POST /api/cron/log-forecast every 30 min, because GitHub skips scheduled runs.
+# Runs at :17/:47 (GitHub's top-of-hour slots are the most congested). The logger
+# skips if a national fetch was logged in the last 20 min, so it only writes when
+# the primary missed. Manual runs (workflow_dispatch) always log.
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "17,47 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -34,5 +37,5 @@ jobs:
       - name: Apply migrations
         run: alembic -c api/alembic.ini upgrade head
 
-      - name: Log forecast
-        run: python -m jobs.forecast_logger
+      - name: Log forecast (skips if logged in the last 20 min, unless run manually)
+        run: python -m jobs.forecast_logger ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}

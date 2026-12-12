@@ -1,6 +1,12 @@
 """Every 30 minutes: log the live NESO fw48h forecast (forecast_log) and generation mix (generation_mix).
 
-    python -m jobs.forecast_logger      # needs DATABASE_URL (env or .env)
+    python -m jobs.forecast_logger           # needs DATABASE_URL (env or .env)
+    python -m jobs.forecast_logger --force   # log even if a fetch was logged in the last 20 min
+
+The primary scheduler is cron-job.org calling the web app's POST /api/cron/log-forecast
+(web/lib/server/forecast-log.ts, the same rules in TypeScript). This script runs from GitHub
+Actions as the backup: if a national fetch was logged in the last RECENT_MINUTES it skips, so
+the two schedulers don't both log every half hour.
 
 The web app reads the latest logged forecast through GET /api/snapshot.
 Only live data is logged. If NESO is down the run fails and nothing is written:
@@ -19,6 +25,8 @@ from sqlalchemy.engine import Engine
 from camltc.providers import NESOProvider
 
 log = logging.getLogger("forecast_logger")
+
+RECENT_MINUTES = 20  # keep in step with web/lib/server/forecast-log.ts
 
 
 def forecast_rows(df: pd.DataFrame, fetched_at: pd.Timestamp, region: str = "national") -> list[dict]:
@@ -73,16 +81,36 @@ def log_generation_mix(engine: Engine, rows: list[dict]) -> int:
     return _insert_ignore(engine, GenerationMix, rows, ["region", "fetched_at", "fuel"])
 
 
+def recent_fetch(engine: Engine, now: pd.Timestamp, region: str = "national") -> Optional[pd.Timestamp]:
+    """Latest fetched_at for `region` within RECENT_MINUTES before `now`, if any."""
+    from sqlalchemy import func, select
+
+    from api.models import ForecastLog
+
+    since = (now - pd.Timedelta(minutes=RECENT_MINUTES)).to_pydatetime()
+    with engine.connect() as conn:
+        last = conn.execute(
+            select(func.max(ForecastLog.fetched_at)).where(ForecastLog.region == region, ForecastLog.fetched_at > since)
+        ).scalar()
+    return None if last is None else pd.Timestamp(last)
+
+
 def run(now: Optional[pd.Timestamp] = None, provider: Optional[NESOProvider] = None,
-        engine: Optional[Engine] = None) -> dict:
+        engine: Optional[Engine] = None, force: bool = False) -> dict:
     from api import db
 
     if engine is None and db.database_url() is None:
         raise SystemExit("DATABASE_URL is not set (put it in .env locally, or in the environment)")
     now = (pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)).floor("min")
+    engine = engine or db.get_engine()
+    if not force:
+        last = recent_fetch(engine, now)
+        if last is not None:
+            log.info("skipped: a national forecast was logged at %s (within %d min)", last, RECENT_MINUTES)
+            return {"status": "skipped", "last_fetched_at": str(last)}
+
     provider = provider or NESOProvider()
     df = provider.fetch_live(now)  # raises on failure: never log fallback data
-    engine = engine or db.get_engine()
     inserted = log_forecast(engine, forecast_rows(df, now))
     log.info("logged %s of %d forecast slots", inserted, len(df))
 
@@ -93,13 +121,15 @@ def run(now: Optional[pd.Timestamp] = None, provider: Optional[NESOProvider] = N
         log.warning("generation mix unavailable this run")
     else:
         log.info("logged %s generation-mix rows", mix_inserted)
-    return {"slots": len(df), "inserted": inserted, "mix_inserted": mix_inserted}
+    return {"status": "logged", "slots": len(df), "inserted": inserted, "mix_inserted": mix_inserted}
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    argparse.ArgumentParser(description=__doc__.splitlines()[0]).parse_args(argv)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--force", action="store_true", help="log even if a fetch was logged recently")
+    args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    run()
+    run(force=args.force)
     return 0
 
 

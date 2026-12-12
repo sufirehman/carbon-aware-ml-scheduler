@@ -58,8 +58,8 @@ def test_logger_logs_once(sqlite_url):
 
     first = forecast_logger.run(now=NOW, provider=provider, engine=engine)
     assert (first["inserted"], first["mix_inserted"]) == (4, 2)
-    # Same fetch time again: no duplicates.
-    again = forecast_logger.run(now=NOW, provider=provider, engine=engine)
+    # Same fetch time again, forced past the recent-fetch check: still no duplicates.
+    again = forecast_logger.run(now=NOW, provider=provider, engine=engine, force=True)
     assert (again["inserted"], again["mix_inserted"]) == (0, 0)
 
     with engine.connect() as conn:
@@ -70,6 +70,21 @@ def test_logger_logs_once(sqlite_url):
     with engine.connect() as conn:
         mix = dict(conn.execute(text("select fuel, percent from generation_mix")).fetchall())
     assert mix == {"wind": 50.0, "gas": 20.0}
+
+
+def test_backup_skips_when_a_recent_fetch_exists(sqlite_url):
+    engine = upgrade(sqlite_url)
+    provider = FakeProvider(make_forecast([200, 150]))
+    assert forecast_logger.run(now=NOW, provider=provider, engine=engine)["status"] == "logged"
+
+    # 17 min later (e.g. the GitHub backup after cron-job.org already ran): skipped.
+    later = NOW + pd.Timedelta(minutes=17)
+    assert forecast_logger.run(now=later, provider=provider, engine=engine)["status"] == "skipped"
+    # 25 min later the last fetch is older than RECENT_MINUTES: logged.
+    much_later = NOW + pd.Timedelta(minutes=25)
+    assert forecast_logger.run(now=much_later, provider=provider, engine=engine)["status"] == "logged"
+    # --force always logs.
+    assert forecast_logger.run(now=later, provider=provider, engine=engine, force=True)["status"] == "logged"
 
 
 def test_logger_still_logs_forecast_when_mix_is_down(sqlite_url):
