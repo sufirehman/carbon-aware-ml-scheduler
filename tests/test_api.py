@@ -100,32 +100,77 @@ def test_heatmap_without_database_is_503(client):
     assert client.get("/grid/heatmap").status_code == 503
 
 
-def test_plan_with_hardware(client):
-    r = client.post("/plan", json={"compute_hours": 2, "hardware": "a100", "gpu_count": 4,
-                                   "host_kw": 0.2, "urgency": "low"})
+def fake_prices(region_id):
+    from camltc.providers.octopus import parse_rates
+    out = []
+    for i in range(8):  # published for the first 4h only
+        f = START + pd.Timedelta(minutes=30 * i)
+        out.append({"valid_from": f.isoformat(), "valid_to": (f + pd.Timedelta(minutes=30)).isoformat(),
+                    "value_inc_vat": 30.0 if i < 4 else 12.0})
+    df = parse_rates({"results": out})
+    df.attrs.update(source="live", tariff="E-1R-AGILE-24-10-01-C", label="Octopus Agile unit rate",
+                    published_until=(START + pd.Timedelta(hours=4)).isoformat())
+    return df
+
+
+@pytest.fixture
+def plan_client(client):
+    from api.routers import plan as plan_router
+    main.app.dependency_overrides[plan_router.get_plan_price_loader] = lambda: fake_prices
+    main.app.dependency_overrides[plan_router.get_hardware_loader] = lambda: (lambda: {
+        "source": "bundled", "detail": "test", "basis": "rated",
+        "items": [{"key": "a100", "label": "NVIDIA A100 SXM", "vendor": "NVIDIA", "kind": "gpu", "watts": 400.0}]})
+    return client
+
+
+def test_plan_returns_all_three_options_against_run_now(plan_client):
+    r = plan_client.post("/plan", json={"name": "llama-ft", "gpu": "a100", "gpu_count": 4, "host_watts": 200,
+                                        "compute_hours": 2, "interruptible": True, "region": 13})
     assert r.status_code == 200, r.text
-    plan = r.json()
-    assert plan["power_kw"] == pytest.approx(1.8)
-    assert plan["best"]["avg_intensity"] == 100
-    assert plan["run_now"]["avg_intensity"] == 300
-    assert plan["savings_vs_run_now"]["pct"] == pytest.approx(66.7, abs=0.1)
-    assert plan["forecast"]["source"] == "cached"
+    p = r.json()
+    assert p["name"] == "llama-ft" and p["power_kw"] == pytest.approx(1.8)
+    assert p["hardware"] == {"gpu": "a100", "label": "NVIDIA A100 SXM", "gpu_count": 4, "watts_per_gpu": 400.0,
+                             "watts_source": "library", "host_watts": 200.0}
+    o = p["options"]
+    assert 250 < o["run_now"]["avg_intensity"] <= 300  # real clock: may spill into the 100 g slots
+    assert o["best_window"]["avg_intensity"] == 100
+    assert o["split"] is not None
+    assert o["best_window"]["savings_vs_run_now"]["emissions_pct"] > 60
+    # 3.6 kWh at 30p, or partly at 12p once run now (real clock) passes the 2h mark.
+    assert 3.6 * 0.12 < o["run_now"]["cost_gbp"] <= 3.6 * 0.30 + 1e-6
+    assert o["run_now"]["price_coverage"] == 1.0
+    assert p["prices"]["tariff"] == "E-1R-AGILE-24-10-01-C"
+    assert p["energy_basis"].startswith("estimated")
+    assert p["forecast"]["source"] == "cached"
 
 
-def test_plan_deadline_too_close(client):
+def test_plan_watts_override(plan_client):
+    p = plan_client.post("/plan", json={"gpu": "a100", "gpu_count": 2, "watts_per_gpu": 300, "compute_hours": 1}).json()
+    assert p["power_kw"] == pytest.approx(0.6)
+    assert p["hardware"]["watts_source"] == "override"
+
+
+def test_plan_national_has_no_prices(plan_client):
+    p = plan_client.post("/plan", json={"compute_hours": 1, "objective": "cost"}).json()
+    assert p["options"]["run_now"]["cost_gbp"] is None
+    assert "regional" in p["prices"]["unavailable_reason"]
+    assert p["effective_objective"] == "carbon"
+
+
+def test_plan_deadline_too_close(plan_client):
     deadline = (START + pd.Timedelta(hours=1)).isoformat()
-    r = client.post("/plan", json={"compute_hours": 3, "power_kw": 1, "deadline": deadline})
+    r = plan_client.post("/plan", json={"compute_hours": 3, "deadline": deadline})
     assert r.status_code == 422
     assert "deadline" in r.json()["detail"]
 
 
-def test_plan_needs_power_or_hardware(client):
-    assert client.post("/plan", json={"compute_hours": 1}).status_code == 422
-    assert client.post("/plan", json={"compute_hours": 1, "hardware": "nope"}).status_code == 422
+def test_plan_unknown_gpu(plan_client):
+    r = plan_client.post("/plan", json={"compute_hours": 1, "gpu": "nope"})
+    assert r.status_code == 422 and "GET /hardware" in r.json()["detail"]
 
 
-def test_plan_rejects_region_and_postcode(client):
-    r = client.post("/plan", json={"compute_hours": 1, "power_kw": 1, "region_id": 1, "postcode": "SW1"})
+def test_plan_rejects_region_and_postcode(plan_client):
+    r = plan_client.post("/plan", json={"compute_hours": 1, "region": 1, "postcode": "SW1A"})
     assert r.status_code == 422
 
 

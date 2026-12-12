@@ -123,36 +123,82 @@ class GridResponse(BaseModel):
 
 
 class PlanRequest(BaseModel):
-    compute_hours: float = Field(gt=0, le=48, description="Total run time in hours")
-    hardware: Optional[str] = Field(
-        default=None, description="Key from the hardware library, e.g. 'a100'. Ignored if power_kw is set")
+    name: Optional[str] = Field(default=None, max_length=80, description="Job name (for your reference)")
+    gpu: str = Field(default="a100", description="Hardware library key (GET /hardware)")
     gpu_count: int = Field(default=1, ge=1, le=1024)
-    power_kw: Optional[float] = Field(default=None, gt=0, description="Total job power, overrides hardware")
-    host_kw: float = Field(default=0.0, ge=0, description="Extra host power on top of the GPUs")
-    deadline: Optional[datetime] = Field(default=None, description="Job must finish by this time (UTC if no offset)")
-    region_id: Optional[int] = Field(default=None, ge=1, le=14, description="NESO DNO region 1-14")
-    postcode: Optional[str] = Field(default=None, max_length=8, description="Outward postcode, e.g. SW1")
-    urgency: Literal["low", "medium", "high"] = "medium"
+    watts_per_gpu: Optional[float] = Field(default=None, gt=0, le=5000,
+                                           description="Override the library's rated watts per accelerator")
+    host_watts: float = Field(default=0.0, ge=0, le=100000, description="Extra host power on top of the GPUs")
+    compute_hours: float = Field(gt=0, le=48, description="Total compute time needed, in hours")
+    deadline: Optional[datetime] = Field(default=None, description="Must finish by this time (UTC if no offset)")
+    interruptible: bool = Field(default=False, description="Can pause and resume from checkpoints")
+    resume_overhead_min: float = Field(default=8, ge=0, le=240, description="Checkpoint save + reload per resume")
+    min_chunk_min: float = Field(default=60, ge=30, le=720, description="Shortest worthwhile run segment")
+    region: Optional[int] = Field(default=None, ge=1, le=14, description="NESO DNO region 1-14 (omit for national)")
+    postcode: Optional[str] = Field(default=None, max_length=8, description="Outward postcode, e.g. SW1A")
+    objective: Literal["carbon", "balanced", "cost"] = "carbon"
 
     @model_validator(mode="after")
     def _one_region(self) -> PlanRequest:
-        if self.region_id is not None and self.postcode:
-            raise ValueError("Give region_id or postcode, not both")
+        if self.region is not None and self.postcode:
+            raise ValueError("Give region or postcode, not both")
         return self
 
 
-class PlanWindow(BaseModel):
+class PlanSegment(BaseModel):
     start: str
     end: str
-    avg_intensity: float
-    energy_kwh: float
-    emissions_g: float
+    minutes: float
+
+
+class PlanSavings(BaseModel):
+    emissions_kg: float
+    emissions_pct: float
+    cost_gbp: Optional[float] = None
+    cost_pct: Optional[float] = None
+
+
+class PlanOption(BaseModel):
+    option: Literal["run_now", "best_window", "split"]
+    label: str
+    segments: list[PlanSegment]
+    start: str
+    finish: str
     delay_hours: float
+    run_minutes: float = Field(description="Wall-clock run time: compute + resumes x overhead")
+    pauses: int
+    overhead_minutes: float
+    energy_kwh: float
+    avg_intensity: float
+    emissions_kg: float
+    cost_gbp: Optional[float] = Field(description="Null without prices for the region")
+    price_coverage: Optional[float] = Field(
+        description="Share of run time with a published Agile price; the rest is estimated at the mean")
+    savings_vs_run_now: PlanSavings
+    objective_score: float
 
 
-class Savings(BaseModel):
-    emissions_g: float
-    pct: float
+class PlanOptions(BaseModel):
+    run_now: PlanOption
+    best_window: PlanOption
+    split: Optional[PlanOption] = Field(description="Null unless the job can pause")
+
+
+class PlanHardware(BaseModel):
+    gpu: str
+    label: str
+    gpu_count: int
+    watts_per_gpu: float
+    watts_source: Literal["library", "override"]
+    host_watts: float
+
+
+class PlanPrices(BaseModel):
+    tariff: Optional[str] = None
+    label: Optional[str] = None
+    source: Optional[Source] = None
+    published_until: Optional[str] = None
+    unavailable_reason: Optional[str] = None
 
 
 class ForecastMeta(BaseModel):
@@ -164,15 +210,23 @@ class ForecastMeta(BaseModel):
 
 
 class PlanResponse(BaseModel):
-    mode: Literal["single_window"]
-    strategy: str
-    best: PlanWindow
-    run_now: PlanWindow
-    savings_vs_run_now: Savings
-    power_kw: float
+    name: Optional[str] = None
+    objective: Literal["carbon", "balanced", "cost"]
+    effective_objective: Literal["carbon", "balanced", "cost"]
+    recommended: Literal["run_now", "best_window", "split"]
+    options: PlanOptions
     compute_hours: float
+    power_kw: float
+    interruptible: bool
+    resume_overhead_min: float
+    min_chunk_min: float
     deadline: Optional[str]
+    plan_until: str
+    now: str
     energy_basis: str
+    notes: list[str]
+    hardware: PlanHardware
+    prices: PlanPrices
     forecast: ForecastMeta
 
 

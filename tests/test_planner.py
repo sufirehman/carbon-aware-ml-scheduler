@@ -1,57 +1,258 @@
+"""Planner: run now, best single window, split plan (DP). Times are minutes from NOW (11:10)."""
+import itertools
+import math
+
+import numpy as np
 import pandas as pd
 import pytest
 from conftest import NOW, make_forecast
 
 from camltc.grid import cleanest_window, grid_summary
-from camltc.planner import JobSpec, PlanError, plan_single_window
+from camltc.planner import JobSpec, PlanError, job_power_kw, make_plan, split_plan_segments
 
-# Slot containing NOW is 11:00-11:30. Dirty now, clean from slot 4 (13:00).
+# Slot containing NOW is 11:00-11:30 (20 usable minutes). Dirty now, clean from 13:00.
 VALUES = [300, 300, 300, 300, 100, 100, 100, 100, 250, 250, 250, 250]
+# Two clean dips with a dirty gap: 12:00-13:00 and 14:00-15:00.
+DIPS = [300, 300, 100, 100, 300, 300, 90, 90, 300, 300, 300, 300]
 
 
-def test_plan_picks_clean_window_and_measures_vs_run_now():
-    df = make_forecast(VALUES)
-    plan = plan_single_window(df, JobSpec(compute_hours=2, power_kw=1.0, urgency="low"), now=NOW)
-    assert plan["best"]["start"] == "2026-12-11T13:00:00Z"
-    assert plan["best"]["end"] == "2026-12-11T15:00:00Z"
-    assert plan["best"]["avg_intensity"] == 100
-    assert plan["run_now"]["start"] == "2026-12-11T11:10:00Z"  # starts now, not at the slot start
-    assert plan["run_now"]["end"] == "2026-12-11T13:10:00Z"
-    assert plan["run_now"]["avg_intensity"] == 300
-    # 2h at 1 kW: 2 kWh. Run now 600 g, best 200 g.
-    assert plan["run_now"]["emissions_g"] == 600
-    assert plan["best"]["emissions_g"] == 200
-    assert plan["savings_vs_run_now"] == {"emissions_g": 400, "pct": pytest.approx(66.7, abs=0.1)}
-    assert plan["energy_basis"].startswith("estimated")
+def ts(s):
+    return pd.Timestamp(s)
 
 
-def test_deadline_excludes_slots_after_it():
-    df = make_forecast(VALUES)
-    deadline = pd.Timestamp("2026-12-11T13:30:00Z")  # clean slots mostly after this
-    plan = plan_single_window(df, JobSpec(compute_hours=1, power_kw=1.0, deadline=deadline,
-                                          urgency="low"), now=NOW)
-    assert pd.Timestamp(plan["best"]["end"]) <= deadline
+def prices_frame(values, start="2026-12-11T11:00Z"):
+    froms = [ts(start) + pd.Timedelta(minutes=30 * i) for i in range(len(values))]
+    return pd.DataFrame({"from": froms, "to": [f + pd.Timedelta(minutes=30) for f in froms],
+                         "price": [float(v) for v in values]})
 
+
+def plan(values=DIPS, prices=None, **kw):
+    job = JobSpec(**{"compute_hours": 2, "power_kw": 1.0, **kw})
+    return make_plan(make_forecast(values), job, prices=prices, now=NOW)
+
+
+def segments(opt):
+    return [(ts(s["start"]), ts(s["end"])) for s in opt["segments"]]
+
+
+# ---- the three options -----------------------------------------------------------------
+
+def test_run_now_starts_now_and_uses_the_partial_current_slot():
+    out = plan()
+    rn = out["options"]["run_now"]
+    assert segments(rn) == [(ts("2026-12-11T11:10Z"), ts("2026-12-11T13:10Z"))]
+    # 20 min @300 + 30 @300 + 30 @100 + 30 @100 + 10 @300 = 24000 g.min over 120 min
+    assert rn["avg_intensity"] == 200.0
+    assert rn["energy_kwh"] == 2.0 and rn["emissions_kg"] == 0.4
+    assert rn["savings_vs_run_now"]["emissions_pct"] == 0.0
+
+
+def test_best_window_is_never_dirtier_than_run_now():
+    out = plan(VALUES)
+    bw = out["options"]["best_window"]
+    assert segments(bw) == [(ts("2026-12-11T13:00Z"), ts("2026-12-11T15:00Z"))]
+    assert bw["avg_intensity"] == 100.0
+    # Run now 11:10-13:10: 110 min @300 + 10 min @100 = 283.3 g average; 100 g saves 64.7%.
+    assert out["options"]["run_now"]["avg_intensity"] == 283.3
+    assert bw["savings_vs_run_now"]["emissions_pct"] == pytest.approx(64.7, abs=0.1)
+    flat = plan([200] * 12)["options"]
+    assert flat["best_window"]["start"] == flat["run_now"]["start"]  # nothing to gain: run now
+
+
+def test_split_uses_both_dips_and_pays_the_resume_overhead():
+    out = plan(interruptible=True, resume_overhead_min=8, min_chunk_min=60)
+    sp = out["options"]["split"]
+    assert segments(sp) == [(ts("2026-12-11T12:00Z"), ts("2026-12-11T13:00Z")),
+                            (ts("2026-12-11T14:00Z"), ts("2026-12-11T15:08Z"))]
+    assert sp["pauses"] == 1 and sp["overhead_minutes"] == 8
+    assert sp["run_minutes"] == 128
+    assert out["recommended"] == "split"
+
+
+def test_not_interruptible_means_no_split():
+    assert plan(interruptible=False)["options"]["split"] is None
+
+
+# ---- the required properties -----------------------------------------------------------
+
+DEADLINES = ["2026-12-11T14:45Z", "2026-12-11T15:20Z", "2026-12-11T16:00Z", "2026-12-11T17:10Z"]
+
+
+@pytest.mark.parametrize("deadline", DEADLINES)
+@pytest.mark.parametrize("overhead", [0, 8, 45])
+def test_split_plan_never_runs_past_the_deadline(deadline, overhead):
+    out = plan(interruptible=True, resume_overhead_min=overhead, deadline=ts(deadline), compute_hours=1.5)
+    for opt in out["options"].values():
+        if opt is not None:
+            assert max(e for _, e in segments(opt)) <= ts(deadline)
+            assert min(s for s, _ in segments(opt)) >= NOW
+
+
+@pytest.mark.parametrize("hours,overhead,chunk", [(2, 8, 60), (1.5, 0, 30), (3, 20, 60), (2.25, 45, 90)])
+def test_total_run_time_is_compute_plus_resume_overheads(hours, overhead, chunk):
+    rng = np.random.default_rng(int(hours * 100 + overhead))
+    values = rng.integers(50, 350, size=24).tolist()
+    out = plan(values, compute_hours=hours, interruptible=True, resume_overhead_min=overhead, min_chunk_min=chunk)
+    for opt in out["options"].values():
+        wall = sum((e - s).total_seconds() / 60 for s, e in segments(opt))
+        assert wall == pytest.approx(opt["run_minutes"])
+        assert opt["run_minutes"] == pytest.approx(hours * 60 + opt["pauses"] * overhead)
+        assert opt["overhead_minutes"] == pytest.approx(opt["pauses"] * overhead)
+        assert opt["energy_kwh"] == pytest.approx(opt["run_minutes"] / 60 * 1.0, abs=1e-3)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_savings_are_always_against_run_now(seed):
+    values = np.random.default_rng(seed).integers(40, 400, size=20).tolist()
+    out = plan(values, compute_hours=2, interruptible=True, prices=prices_frame(np.random.default_rng(seed + 9)
+                                                                               .integers(5, 60, size=20).tolist()))
+    base = out["options"]["run_now"]
+    for opt in out["options"].values():
+        s = opt["savings_vs_run_now"]
+        assert s["emissions_kg"] == pytest.approx(base["emissions_kg"] - opt["emissions_kg"], abs=1e-4)
+        assert s["emissions_pct"] == pytest.approx((base["emissions_kg"] - opt["emissions_kg"])
+                                                   / base["emissions_kg"] * 100, abs=0.06)
+        assert s["cost_gbp"] == pytest.approx(base["cost_gbp"] - opt["cost_gbp"], abs=1e-4)
+    # Under the carbon objective: split <= best window <= run now.
+    o = out["options"]
+    assert o["split"]["emissions_kg"] <= o["best_window"]["emissions_kg"] + 1e-9 <= o["run_now"]["emissions_kg"] + 2e-9
+
+
+# ---- the DP against brute force -------------------------------------------------------
+
+def brute_force(minutes, rates, work, overhead, k):
+    """Every subset of whole slots, as segments, plus the partial finish, checked directly."""
+    T, best = len(minutes), math.inf
+    for mask in itertools.product([0, 1], repeat=T):
+        runs, t = [], 0
+        while t < T:
+            if mask[t]:
+                s = t
+                while t < T and mask[t]:
+                    t += 1
+                runs.append((s, t))  # slots [s, t)
+            else:
+                t += 1
+        if not runs:
+            continue
+        # Walk the segments, finishing as soon as the work is done.
+        done, cost, ok = 0.0, 0.0, False
+        for n, (s, e) in enumerate(runs):
+            if n > 0:
+                done -= overhead
+            for t in range(s, e):
+                need = work - done
+                if need <= minutes[t]:
+                    cost += need * rates[t]
+                    seg_slots = t - s + 1
+                    ok = (n == 0) or seg_slots >= k
+                    if t != e - 1 or n != len(runs) - 1:
+                        ok = False  # finished early: this mask has wasted trailing slots
+                    break
+                done += minutes[t]
+                cost += minutes[t] * rates[t]
+            else:
+                if e - s < k:
+                    break
+                continue
+            break
+        if ok:
+            best = min(best, cost)
+    return best
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_dp_matches_brute_force(seed):
+    rng = np.random.default_rng(seed)
+    T = int(rng.integers(4, 10))
+    minutes = np.array([int(rng.integers(5, 31))] + [30] * (T - 1))
+    rates = rng.uniform(0.2, 3.0, size=T)
+    work = int(rng.integers(20, int(minutes.sum()) + 1))
+    overhead = int(rng.choice([0, 5, 10, 40]))
+    k = int(rng.choice([1, 2, 3]))
+    expected = brute_force(minutes, rates, work, overhead, k)
+    got = split_plan_segments(minutes, rates, work, overhead, k)
+    if math.isinf(expected):
+        assert got is None
+    else:
+        segs, resumes, cost = got
+        assert cost == pytest.approx(expected)
+        assert sum(e - s for s, e in segs) == work + resumes * overhead
+
+
+def test_min_chunk_is_respected():
+    # Many single clean slots; with a 90-min minimum chunk, no segment is shorter than 3 slots.
+    values = [300, 50, 300, 50, 300, 50, 300, 50, 300, 50, 300, 50, 300, 300, 300, 300]
+    out = plan(values, compute_hours=2, interruptible=True, resume_overhead_min=0, min_chunk_min=90)
+    segs = segments(out["options"]["split"])
+    for s, e in segs[:-1] if len(segs) > 1 else []:
+        assert (e - s) >= pd.Timedelta(minutes=90) - pd.Timedelta(minutes=20)  # first may start mid-slot
+
+
+# ---- objective and prices --------------------------------------------------------------
+
+def test_cost_objective_follows_prices():
+    # Carbon is flat; prices are cheap from 14:00.
+    prices = prices_frame([40, 40, 40, 40, 40, 40, 10, 10, 10, 10, 40, 40])
+    carbon = plan([200] * 12, prices=prices)["options"]["best_window"]
+    cost = plan([200] * 12, prices=prices, objective="cost")["options"]["best_window"]
+    assert carbon["start"] == "2026-12-11T11:10:00Z"
+    assert cost["start"] == "2026-12-11T14:00:00Z"
+    assert cost["cost_gbp"] == pytest.approx(2.0 * 10 / 100)  # 2 kWh at 10p
+    assert cost["price_coverage"] == 1.0
+
+
+def test_unpublished_prices_are_flagged_not_hidden():
+    prices = prices_frame([20, 20, 20, 20])  # published only to 13:00
+    out = plan(VALUES, prices=prices)
+    bw = out["options"]["best_window"]  # 13:00-15:00: no published prices at all
+    assert bw["price_coverage"] == 0.0
+    assert out["options"]["run_now"]["price_coverage"] == pytest.approx(110 / 120, abs=1e-3)
+
+
+def test_cost_objective_without_prices_falls_back_to_carbon():
+    out = plan(VALUES, objective="cost")
+    assert out["effective_objective"] == "carbon"
+    assert any("uses carbon only" in n for n in out["notes"])
+    assert out["options"]["run_now"]["cost_gbp"] is None
+
+
+def test_balanced_sits_between():
+    prices = prices_frame([10, 10, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60])
+    for objective in ("carbon", "balanced", "cost"):
+        out = plan(VALUES, prices=prices, objective=objective)
+        assert out["effective_objective"] == objective
+
+
+# ---- errors and limits -----------------------------------------------------------------
 
 def test_deadline_too_close_is_an_error():
-    df = make_forecast(VALUES)
     with pytest.raises(PlanError, match="deadline"):
-        plan_single_window(df, JobSpec(compute_hours=3, power_kw=1.0,
-                                       deadline=pd.Timestamp("2026-12-11T12:00:00Z")), now=NOW)
+        plan(compute_hours=3, deadline=NOW + pd.Timedelta(hours=1))
+
+
+def test_deadline_in_the_past_is_an_error():
+    with pytest.raises(PlanError, match="passed"):
+        plan(deadline=NOW - pd.Timedelta(minutes=1))
 
 
 def test_job_longer_than_forecast_is_an_error():
-    with pytest.raises(PlanError, match="horizon"):
-        plan_single_window(make_forecast(VALUES), JobSpec(compute_hours=10, power_kw=1.0), now=NOW)
+    with pytest.raises(PlanError, match="Phase 2"):
+        plan(compute_hours=10)
 
 
-def test_never_recommends_a_dirtier_average_than_run_now():
-    # Run now is clean but volatile; the scorer's std term must not push us to a dirtier window.
-    df = make_forecast([50, 200, 120, 120, 120, 120])
-    plan = plan_single_window(df, JobSpec(compute_hours=1, power_kw=1.0, urgency="low"), now=NOW)
-    assert plan["best"]["avg_intensity"] <= plan["run_now"]["avg_intensity"]
-    assert plan["savings_vs_run_now"]["pct"] >= 0
+def test_deadline_beyond_forecast_is_noted():
+    out = plan(deadline=NOW + pd.Timedelta(days=5))
+    assert out["plan_until"] == "2026-12-11T17:00:00Z"
+    assert any("beyond the forecast" in n for n in out["notes"])
 
+
+def test_job_power():
+    assert job_power_kw("a100", 4, host_watts=200) == pytest.approx(1.8)
+    assert job_power_kw("a100", 2, watts_per_gpu=250) == pytest.approx(0.5)
+
+
+# ---- grid summary (unchanged) ----------------------------------------------------------
 
 def test_cleanest_window_and_summary():
     df = make_forecast(VALUES)

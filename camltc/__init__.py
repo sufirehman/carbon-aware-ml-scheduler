@@ -8,7 +8,7 @@ import pandas as pd
 
 from .carbon_api import CarbonAPI
 from .grid import best_times, clean_hours_heatmap, cleanest_window, forecast_error_band, grid_summary
-from .planner import JobSpec, PlanError, plan_single_window
+from .planner import JobSpec, PlanError, job_power_kw, make_plan, plan_job, split_plan_segments
 from .scheduler import recommend_window, slots_for_duration
 
 # Default power for the grams estimate when no hardware is given (kW).
@@ -91,6 +91,7 @@ __all__ = [
     "clean_hours_heatmap",
     "forecast_error_band",
     "CarbonAPI", "CarbonScheduler", "JobSpec", "PlanError", "ScheduleResult", "cleanest_window",
-    "grid_summary", "plan_single_window", "recommend_window", "slots_for_duration",
+    "grid_summary", "job_power_kw", "make_plan", "plan_job", "recommend_window", "slots_for_duration",
+    "split_plan_segments",
 ]
 __version__ = "0.1.8"

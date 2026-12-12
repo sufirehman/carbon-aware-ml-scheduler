@@ -122,9 +122,10 @@ export interface paths {
         put?: never;
         /**
          * Plan
-         * @description Best single window that finishes by the deadline, with savings vs running now.
+         * @description Run now, best single window and (pausable jobs) a split plan, compared with running now.
          *
-         *     Energy is an estimate from nominal board power; the response says so in `energy_basis`.
+         *     Every option reports segments, kWh, kgCO2e, cost and savings vs run now. Energy is estimated
+         *     from rated board power (`energy_basis`); costs use Octopus Agile where published.
          */
         post: operations["plan_plan_post"];
         delete?: never;
@@ -340,90 +341,225 @@ export interface components {
             /** Weeks */
             weeks: number;
         };
+        /** PlanHardware */
+        PlanHardware: {
+            /** Gpu */
+            gpu: string;
+            /** Gpu Count */
+            gpu_count: number;
+            /** Host Watts */
+            host_watts: number;
+            /** Label */
+            label: string;
+            /** Watts Per Gpu */
+            watts_per_gpu: number;
+            /**
+             * Watts Source
+             * @enum {string}
+             */
+            watts_source: "library" | "override";
+        };
+        /** PlanOption */
+        PlanOption: {
+            /** Avg Intensity */
+            avg_intensity: number;
+            /**
+             * Cost Gbp
+             * @description Null without prices for the region
+             */
+            cost_gbp: number | null;
+            /** Delay Hours */
+            delay_hours: number;
+            /** Emissions Kg */
+            emissions_kg: number;
+            /** Energy Kwh */
+            energy_kwh: number;
+            /** Finish */
+            finish: string;
+            /** Label */
+            label: string;
+            /** Objective Score */
+            objective_score: number;
+            /**
+             * Option
+             * @enum {string}
+             */
+            option: "run_now" | "best_window" | "split";
+            /** Overhead Minutes */
+            overhead_minutes: number;
+            /** Pauses */
+            pauses: number;
+            /**
+             * Price Coverage
+             * @description Share of run time with a published Agile price; the rest is estimated at the mean
+             */
+            price_coverage: number | null;
+            /**
+             * Run Minutes
+             * @description Wall-clock run time: compute + resumes x overhead
+             */
+            run_minutes: number;
+            savings_vs_run_now: components["schemas"]["PlanSavings"];
+            /** Segments */
+            segments: components["schemas"]["PlanSegment"][];
+            /** Start */
+            start: string;
+        };
+        /** PlanOptions */
+        PlanOptions: {
+            best_window: components["schemas"]["PlanOption"];
+            run_now: components["schemas"]["PlanOption"];
+            /** @description Null unless the job can pause */
+            split: components["schemas"]["PlanOption"] | null;
+        };
+        /** PlanPrices */
+        PlanPrices: {
+            /** Label */
+            label?: string | null;
+            /** Published Until */
+            published_until?: string | null;
+            /** Source */
+            source?: ("live" | "cached") | null;
+            /** Tariff */
+            tariff?: string | null;
+            /** Unavailable Reason */
+            unavailable_reason?: string | null;
+        };
         /** PlanRequest */
         PlanRequest: {
             /**
              * Compute Hours
-             * @description Total run time in hours
+             * @description Total compute time needed, in hours
              */
             compute_hours: number;
             /**
              * Deadline
-             * @description Job must finish by this time (UTC if no offset)
+             * @description Must finish by this time (UTC if no offset)
              */
             deadline?: string | null;
+            /**
+             * Gpu
+             * @description Hardware library key (GET /hardware)
+             * @default a100
+             */
+            gpu: string;
             /**
              * Gpu Count
              * @default 1
              */
             gpu_count: number;
             /**
-             * Hardware
-             * @description Key from the hardware library, e.g. 'a100'. Ignored if power_kw is set
-             */
-            hardware?: string | null;
-            /**
-             * Host Kw
+             * Host Watts
              * @description Extra host power on top of the GPUs
              * @default 0
              */
-            host_kw: number;
+            host_watts: number;
+            /**
+             * Interruptible
+             * @description Can pause and resume from checkpoints
+             * @default false
+             */
+            interruptible: boolean;
+            /**
+             * Min Chunk Min
+             * @description Shortest worthwhile run segment
+             * @default 60
+             */
+            min_chunk_min: number;
+            /**
+             * Name
+             * @description Job name (for your reference)
+             */
+            name?: string | null;
+            /**
+             * Objective
+             * @default carbon
+             * @enum {string}
+             */
+            objective: "carbon" | "balanced" | "cost";
             /**
              * Postcode
-             * @description Outward postcode, e.g. SW1
+             * @description Outward postcode, e.g. SW1A
              */
             postcode?: string | null;
             /**
-             * Power Kw
-             * @description Total job power, overrides hardware
+             * Region
+             * @description NESO DNO region 1-14 (omit for national)
              */
-            power_kw?: number | null;
+            region?: number | null;
             /**
-             * Region Id
-             * @description NESO DNO region 1-14
+             * Resume Overhead Min
+             * @description Checkpoint save + reload per resume
+             * @default 8
              */
-            region_id?: number | null;
+            resume_overhead_min: number;
             /**
-             * Urgency
-             * @default medium
-             * @enum {string}
+             * Watts Per Gpu
+             * @description Override the library's rated watts per accelerator
              */
-            urgency: "low" | "medium" | "high";
+            watts_per_gpu?: number | null;
         };
         /** PlanResponse */
         PlanResponse: {
-            best: components["schemas"]["PlanWindow"];
             /** Compute Hours */
             compute_hours: number;
             /** Deadline */
             deadline: string | null;
+            /**
+             * Effective Objective
+             * @enum {string}
+             */
+            effective_objective: "carbon" | "balanced" | "cost";
             /** Energy Basis */
             energy_basis: string;
             forecast: components["schemas"]["ForecastMeta"];
+            hardware: components["schemas"]["PlanHardware"];
+            /** Interruptible */
+            interruptible: boolean;
+            /** Min Chunk Min */
+            min_chunk_min: number;
+            /** Name */
+            name?: string | null;
+            /** Notes */
+            notes: string[];
+            /** Now */
+            now: string;
             /**
-             * Mode
-             * @constant
+             * Objective
+             * @enum {string}
              */
-            mode: "single_window";
+            objective: "carbon" | "balanced" | "cost";
+            options: components["schemas"]["PlanOptions"];
+            /** Plan Until */
+            plan_until: string;
             /** Power Kw */
             power_kw: number;
-            run_now: components["schemas"]["PlanWindow"];
-            savings_vs_run_now: components["schemas"]["Savings"];
-            /** Strategy */
-            strategy: string;
+            prices: components["schemas"]["PlanPrices"];
+            /**
+             * Recommended
+             * @enum {string}
+             */
+            recommended: "run_now" | "best_window" | "split";
+            /** Resume Overhead Min */
+            resume_overhead_min: number;
         };
-        /** PlanWindow */
-        PlanWindow: {
-            /** Avg Intensity */
-            avg_intensity: number;
-            /** Delay Hours */
-            delay_hours: number;
-            /** Emissions G */
-            emissions_g: number;
+        /** PlanSavings */
+        PlanSavings: {
+            /** Cost Gbp */
+            cost_gbp?: number | null;
+            /** Cost Pct */
+            cost_pct?: number | null;
+            /** Emissions Kg */
+            emissions_kg: number;
+            /** Emissions Pct */
+            emissions_pct: number;
+        };
+        /** PlanSegment */
+        PlanSegment: {
             /** End */
             end: string;
-            /** Energy Kwh */
-            energy_kwh: number;
+            /** Minutes */
+            minutes: number;
             /** Start */
             start: string;
         };
@@ -470,13 +606,6 @@ export interface components {
             rank: number;
             /** Start */
             start: string;
-        };
-        /** Savings */
-        Savings: {
-            /** Emissions G */
-            emissions_g: number;
-            /** Pct */
-            pct: number;
         };
         /** Slot */
         Slot: {

@@ -539,10 +539,257 @@
         "title": "HeatmapResponse",
         "type": "object"
       },
+      "PlanHardware": {
+        "properties": {
+          "gpu": {
+            "title": "Gpu",
+            "type": "string"
+          },
+          "gpu_count": {
+            "title": "Gpu Count",
+            "type": "integer"
+          },
+          "host_watts": {
+            "title": "Host Watts",
+            "type": "number"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "watts_per_gpu": {
+            "title": "Watts Per Gpu",
+            "type": "number"
+          },
+          "watts_source": {
+            "enum": [
+              "library",
+              "override"
+            ],
+            "title": "Watts Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "gpu",
+          "label",
+          "gpu_count",
+          "watts_per_gpu",
+          "watts_source",
+          "host_watts"
+        ],
+        "title": "PlanHardware",
+        "type": "object"
+      },
+      "PlanOption": {
+        "properties": {
+          "avg_intensity": {
+            "title": "Avg Intensity",
+            "type": "number"
+          },
+          "cost_gbp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null without prices for the region",
+            "title": "Cost Gbp"
+          },
+          "delay_hours": {
+            "title": "Delay Hours",
+            "type": "number"
+          },
+          "emissions_kg": {
+            "title": "Emissions Kg",
+            "type": "number"
+          },
+          "energy_kwh": {
+            "title": "Energy Kwh",
+            "type": "number"
+          },
+          "finish": {
+            "title": "Finish",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "objective_score": {
+            "title": "Objective Score",
+            "type": "number"
+          },
+          "option": {
+            "enum": [
+              "run_now",
+              "best_window",
+              "split"
+            ],
+            "title": "Option",
+            "type": "string"
+          },
+          "overhead_minutes": {
+            "title": "Overhead Minutes",
+            "type": "number"
+          },
+          "pauses": {
+            "title": "Pauses",
+            "type": "integer"
+          },
+          "price_coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of run time with a published Agile price; the rest is estimated at the mean",
+            "title": "Price Coverage"
+          },
+          "run_minutes": {
+            "description": "Wall-clock run time: compute + resumes x overhead",
+            "title": "Run Minutes",
+            "type": "number"
+          },
+          "savings_vs_run_now": {
+            "$ref": "#/components/schemas/PlanSavings"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/PlanSegment"
+            },
+            "title": "Segments",
+            "type": "array"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "option",
+          "label",
+          "segments",
+          "start",
+          "finish",
+          "delay_hours",
+          "run_minutes",
+          "pauses",
+          "overhead_minutes",
+          "energy_kwh",
+          "avg_intensity",
+          "emissions_kg",
+          "cost_gbp",
+          "price_coverage",
+          "savings_vs_run_now",
+          "objective_score"
+        ],
+        "title": "PlanOption",
+        "type": "object"
+      },
+      "PlanOptions": {
+        "properties": {
+          "best_window": {
+            "$ref": "#/components/schemas/PlanOption"
+          },
+          "run_now": {
+            "$ref": "#/components/schemas/PlanOption"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanOption"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null unless the job can pause"
+          }
+        },
+        "required": [
+          "run_now",
+          "best_window",
+          "split"
+        ],
+        "title": "PlanOptions",
+        "type": "object"
+      },
+      "PlanPrices": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "published_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published Until"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "live",
+                  "cached"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "tariff": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tariff"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "title": "PlanPrices",
+        "type": "object"
+      },
       "PlanRequest": {
         "properties": {
           "compute_hours": {
-            "description": "Total run time in hours",
+            "description": "Total compute time needed, in hours",
             "exclusiveMinimum": 0.0,
             "maximum": 48.0,
             "title": "Compute Hours",
@@ -558,8 +805,14 @@
                 "type": "null"
               }
             ],
-            "description": "Job must finish by this time (UTC if no offset)",
+            "description": "Must finish by this time (UTC if no offset)",
             "title": "Deadline"
+          },
+          "gpu": {
+            "default": "a100",
+            "description": "Hardware library key (GET /hardware)",
+            "title": "Gpu",
+            "type": "string"
           },
           "gpu_count": {
             "default": 1,
@@ -568,24 +821,50 @@
             "title": "Gpu Count",
             "type": "integer"
           },
-          "hardware": {
+          "host_watts": {
+            "default": 0.0,
+            "description": "Extra host power on top of the GPUs",
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Host Watts",
+            "type": "number"
+          },
+          "interruptible": {
+            "default": false,
+            "description": "Can pause and resume from checkpoints",
+            "title": "Interruptible",
+            "type": "boolean"
+          },
+          "min_chunk_min": {
+            "default": 60,
+            "description": "Shortest worthwhile run segment",
+            "maximum": 720.0,
+            "minimum": 30.0,
+            "title": "Min Chunk Min",
+            "type": "number"
+          },
+          "name": {
             "anyOf": [
               {
+                "maxLength": 80,
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Key from the hardware library, e.g. 'a100'. Ignored if power_kw is set",
-            "title": "Hardware"
+            "description": "Job name (for your reference)",
+            "title": "Name"
           },
-          "host_kw": {
-            "default": 0.0,
-            "description": "Extra host power on top of the GPUs",
-            "minimum": 0.0,
-            "title": "Host Kw",
-            "type": "number"
+          "objective": {
+            "default": "carbon",
+            "enum": [
+              "carbon",
+              "balanced",
+              "cost"
+            ],
+            "title": "Objective",
+            "type": "string"
           },
           "postcode": {
             "anyOf": [
@@ -597,23 +876,10 @@
                 "type": "null"
               }
             ],
-            "description": "Outward postcode, e.g. SW1",
+            "description": "Outward postcode, e.g. SW1A",
             "title": "Postcode"
           },
-          "power_kw": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Total job power, overrides hardware",
-            "title": "Power Kw"
-          },
-          "region_id": {
+          "region": {
             "anyOf": [
               {
                 "maximum": 14.0,
@@ -624,18 +890,30 @@
                 "type": "null"
               }
             ],
-            "description": "NESO DNO region 1-14",
-            "title": "Region Id"
+            "description": "NESO DNO region 1-14 (omit for national)",
+            "title": "Region"
           },
-          "urgency": {
-            "default": "medium",
-            "enum": [
-              "low",
-              "medium",
-              "high"
+          "resume_overhead_min": {
+            "default": 8,
+            "description": "Checkpoint save + reload per resume",
+            "maximum": 240.0,
+            "minimum": 0.0,
+            "title": "Resume Overhead Min",
+            "type": "number"
+          },
+          "watts_per_gpu": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 5000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Urgency",
-            "type": "string"
+            "description": "Override the library's rated watts per accelerator",
+            "title": "Watts Per Gpu"
           }
         },
         "required": [
@@ -646,9 +924,6 @@
       },
       "PlanResponse": {
         "properties": {
-          "best": {
-            "$ref": "#/components/schemas/PlanWindow"
-          },
           "compute_hours": {
             "title": "Compute Hours",
             "type": "number"
@@ -664,6 +939,15 @@
             ],
             "title": "Deadline"
           },
+          "effective_objective": {
+            "enum": [
+              "carbon",
+              "balanced",
+              "cost"
+            ],
+            "title": "Effective Objective",
+            "type": "string"
+          },
           "energy_basis": {
             "title": "Energy Basis",
             "type": "string"
@@ -671,61 +955,146 @@
           "forecast": {
             "$ref": "#/components/schemas/ForecastMeta"
           },
-          "mode": {
-            "const": "single_window",
-            "title": "Mode",
+          "hardware": {
+            "$ref": "#/components/schemas/PlanHardware"
+          },
+          "interruptible": {
+            "title": "Interruptible",
+            "type": "boolean"
+          },
+          "min_chunk_min": {
+            "title": "Min Chunk Min",
+            "type": "number"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "now": {
+            "title": "Now",
+            "type": "string"
+          },
+          "objective": {
+            "enum": [
+              "carbon",
+              "balanced",
+              "cost"
+            ],
+            "title": "Objective",
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/PlanOptions"
+          },
+          "plan_until": {
+            "title": "Plan Until",
             "type": "string"
           },
           "power_kw": {
             "title": "Power Kw",
             "type": "number"
           },
-          "run_now": {
-            "$ref": "#/components/schemas/PlanWindow"
+          "prices": {
+            "$ref": "#/components/schemas/PlanPrices"
           },
-          "savings_vs_run_now": {
-            "$ref": "#/components/schemas/Savings"
-          },
-          "strategy": {
-            "title": "Strategy",
+          "recommended": {
+            "enum": [
+              "run_now",
+              "best_window",
+              "split"
+            ],
+            "title": "Recommended",
             "type": "string"
+          },
+          "resume_overhead_min": {
+            "title": "Resume Overhead Min",
+            "type": "number"
           }
         },
         "required": [
-          "mode",
-          "strategy",
-          "best",
-          "run_now",
-          "savings_vs_run_now",
-          "power_kw",
+          "objective",
+          "effective_objective",
+          "recommended",
+          "options",
           "compute_hours",
+          "power_kw",
+          "interruptible",
+          "resume_overhead_min",
+          "min_chunk_min",
           "deadline",
+          "plan_until",
+          "now",
           "energy_basis",
+          "notes",
+          "hardware",
+          "prices",
           "forecast"
         ],
         "title": "PlanResponse",
         "type": "object"
       },
-      "PlanWindow": {
+      "PlanSavings": {
         "properties": {
-          "avg_intensity": {
-            "title": "Avg Intensity",
+          "cost_gbp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Gbp"
+          },
+          "cost_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Pct"
+          },
+          "emissions_kg": {
+            "title": "Emissions Kg",
             "type": "number"
           },
-          "delay_hours": {
-            "title": "Delay Hours",
+          "emissions_pct": {
+            "title": "Emissions Pct",
             "type": "number"
-          },
-          "emissions_g": {
-            "title": "Emissions G",
-            "type": "number"
-          },
+          }
+        },
+        "required": [
+          "emissions_kg",
+          "emissions_pct"
+        ],
+        "title": "PlanSavings",
+        "type": "object"
+      },
+      "PlanSegment": {
+        "properties": {
           "end": {
             "title": "End",
             "type": "string"
           },
-          "energy_kwh": {
-            "title": "Energy Kwh",
+          "minutes": {
+            "title": "Minutes",
             "type": "number"
           },
           "start": {
@@ -736,12 +1105,9 @@
         "required": [
           "start",
           "end",
-          "avg_intensity",
-          "energy_kwh",
-          "emissions_g",
-          "delay_hours"
+          "minutes"
         ],
-        "title": "PlanWindow",
+        "title": "PlanSegment",
         "type": "object"
       },
       "PriceSlot": {
@@ -884,24 +1250,6 @@
           "rank"
         ],
         "title": "RankedWindow",
-        "type": "object"
-      },
-      "Savings": {
-        "properties": {
-          "emissions_g": {
-            "title": "Emissions G",
-            "type": "number"
-          },
-          "pct": {
-            "title": "Pct",
-            "type": "number"
-          }
-        },
-        "required": [
-          "emissions_g",
-          "pct"
-        ],
-        "title": "Savings",
         "type": "object"
       },
       "Slot": {
@@ -1274,7 +1622,7 @@
     },
     "/plan": {
       "post": {
-        "description": "Best single window that finishes by the deadline, with savings vs running now.\n\nEnergy is an estimate from nominal board power; the response says so in `energy_basis`.",
+        "description": "Run now, best single window and (pausable jobs) a split plan, compared with running now.\n\nEvery option reports segments, kWh, kgCO2e, cost and savings vs run now. Energy is estimated\nfrom rated board power (`energy_basis`); costs use Octopus Agile where published.",
         "operationId": "plan_plan_post",
         "requestBody": {
           "content": {
