@@ -163,6 +163,17 @@ export async function loadSnapshot(region: number | null = null): Promise<GridRe
       // so report its fetch time rather than the older bundled one.
       return { ...snap, source: "cached", detail: `cached · last logged forecast ${snap.fetched_at}` };
     }
+    if (region != null) {
+      // No rows for this region yet (e.g. the regional logger has not run): the logged national
+      // forecast is newer than the bundled snapshot, so show that, clearly labelled as national.
+      const national = await fromDatabase(url, now, null);
+      if (national && national.slots.length > 0) {
+        return {
+          ...national,
+          detail: `${national.detail} (national data: ${regionName(region)} not logged yet)`,
+        };
+      }
+    }
     return fromFallback(now, "forecast_log has no forecast for this region", region);
   } catch (e) {
     cacheLife("seconds");

@@ -118,6 +118,24 @@ describe("loadSnapshot from Neon", () => {
     expect(cacheLife).toHaveBeenCalledWith(expect.objectContaining({ revalidate: 300 }));
   });
 
+  it("falls back to the logged national forecast, labelled, when a region has no rows yet", async () => {
+    const inner = fakeNeon();
+    const fetchMock = vi.fn(async (u: string | URL | Request, init?: RequestInit) => {
+      const { query, params } = JSON.parse(String(init?.body)) as { query: string; params: unknown[] };
+      if (query.includes("FROM forecast_log") && !query.includes("percentile") && params[0] === "region:13") {
+        return neonResponse([["slot_from", TEXT], ["slot_to", TEXT], ["forecast", FLOAT8], ["actual", FLOAT8], ["intensity_index", TEXT], ["fetched_at", TEXT]], []);
+      }
+      return inner(u, init);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("DATABASE_URL", FAKE_URL);
+    const snap = await loadSnapshot(13);
+    expect(snap.source).toBe("live");
+    expect(snap.region).toBe("GB (national)");
+    expect(snap.fetched_at).toBe("2026-12-11T13:05:00Z"); // the logged national row, not the bundled snapshot
+    expect(snap.detail).toContain("national data: London not logged yet");
+  });
+
   it("reads a region's own forecast and mix, and notes the national error profile", async () => {
     const fetchMock = fakeNeon();
     vi.stubGlobal("fetch", fetchMock);
