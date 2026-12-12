@@ -213,6 +213,9 @@ directly. The planner (Plan a job) calls the FastAPI service on Render (`render.
 Neon main), and the web app finds it through `NEXT_PUBLIC_API_URL`. Until that is set, Plan a job
 says the planner is not connected and offers the Python snippet instead.
 
+Monitoring: `GET /api/health/forecast` (public) returns 200 while the newest live national
+forecast is under 75 minutes old and 503 when logging has stopped; it reports only the age.
+
 ---
 
 ## 🧰 Tech Stack
