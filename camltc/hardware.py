@@ -21,6 +21,44 @@ HARDWARE_PROFILES: Dict[str, Tuple[str, float]] = {
 DEFAULT_PROFILE = "a100"
 
 
+# The hardware library behind GET /hardware and the Plan form: one accelerator each, with the
+# vendor-rated board power (TDP / max board power from the spec sheet), not measured draw.
+# The database table is seeded from this list by migration (api/migrations/versions/0004_*);
+# tests/test_hardware.py fails if the two drift. Change it with a new migration.
+# (key, label, vendor, kind, rated watts)
+HARDWARE_LIBRARY: Tuple[Tuple[str, str, str, str, float], ...] = (
+    ("t4", "NVIDIA T4", "NVIDIA", "gpu", 70.0),
+    ("l4", "NVIDIA L4", "NVIDIA", "gpu", 72.0),
+    ("a10", "NVIDIA A10", "NVIDIA", "gpu", 150.0),
+    ("v100-pcie", "NVIDIA V100 PCIe", "NVIDIA", "gpu", 250.0),
+    ("v100-sxm2", "NVIDIA V100 SXM2", "NVIDIA", "gpu", 300.0),
+    ("l40", "NVIDIA L40", "NVIDIA", "gpu", 300.0),
+    ("l40s", "NVIDIA L40S", "NVIDIA", "gpu", 350.0),
+    ("a100-pcie-80gb", "NVIDIA A100 PCIe 80GB", "NVIDIA", "gpu", 300.0),
+    ("a100", "NVIDIA A100 SXM", "NVIDIA", "gpu", 400.0),
+    ("h100-pcie", "NVIDIA H100 PCIe", "NVIDIA", "gpu", 350.0),
+    ("h100", "NVIDIA H100 SXM", "NVIDIA", "gpu", 700.0),
+    ("h200", "NVIDIA H200 SXM", "NVIDIA", "gpu", 700.0),
+    ("rtx3090", "NVIDIA RTX 3090", "NVIDIA", "gpu", 350.0),
+    ("rtx4090", "NVIDIA RTX 4090", "NVIDIA", "gpu", 450.0),
+    ("rtx-a6000", "NVIDIA RTX A6000", "NVIDIA", "gpu", 300.0),
+    ("rtx6000-ada", "NVIDIA RTX 6000 Ada", "NVIDIA", "gpu", 300.0),
+    ("mi250x", "AMD Instinct MI250X", "AMD", "gpu", 560.0),
+    ("mi300x", "AMD Instinct MI300X", "AMD", "gpu", 750.0),
+    ("cpu", "CPU workstation", "generic", "cpu", 65.0),
+)
+
+LIBRARY_BASIS = "vendor-rated board power (spec sheet), not measured draw"
+
+
+def library_watts(key: str) -> float:
+    """Rated watts for a library key. KeyError if unknown."""
+    for k, _label, _vendor, _kind, watts in HARDWARE_LIBRARY:
+        if k == key:
+            return watts
+    raise KeyError(key)
+
+
 def power_kw(profile: str) -> float:
     return HARDWARE_PROFILES[profile][1]
 

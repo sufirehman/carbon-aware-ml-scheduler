@@ -71,6 +71,21 @@ class HeatmapResponse(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class HardwareItem(BaseModel):
+    key: str
+    label: str
+    vendor: str
+    kind: Literal["gpu", "cpu"]
+    watts: float
+
+
+class HardwareResponse(BaseModel):
+    source: Literal["database", "bundled"]
+    detail: str
+    basis: str
+    items: list[HardwareItem]
+
+
 class PriceSlot(BaseModel):
     from_: str = Field(alias="from")
     to: str

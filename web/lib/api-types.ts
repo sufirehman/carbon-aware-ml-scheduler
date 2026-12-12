@@ -69,6 +69,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hardware": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Hardware
+         * @description The hardware library: one accelerator per row with its vendor-rated board power.
+         *
+         *     Watts are a rating, not measured draw; the Plan form lets you override them per job.
+         */
+        get: operations["list_hardware_hardware_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -246,6 +268,36 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** HardwareItem */
+        HardwareItem: {
+            /** Key */
+            key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "gpu" | "cpu";
+            /** Label */
+            label: string;
+            /** Vendor */
+            vendor: string;
+            /** Watts */
+            watts: number;
+        };
+        /** HardwareResponse */
+        HardwareResponse: {
+            /** Basis */
+            basis: string;
+            /** Detail */
+            detail: string;
+            /** Items */
+            items: components["schemas"]["HardwareItem"][];
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "database" | "bundled";
         };
         /** Health */
         Health: {
@@ -559,6 +611,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_hardware_hardware_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HardwareResponse"];
                 };
             };
         };

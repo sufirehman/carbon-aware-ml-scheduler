@@ -334,6 +334,78 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HardwareItem": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "gpu",
+              "cpu"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "vendor": {
+            "title": "Vendor",
+            "type": "string"
+          },
+          "watts": {
+            "title": "Watts",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "vendor",
+          "kind",
+          "watts"
+        ],
+        "title": "HardwareItem",
+        "type": "object"
+      },
+      "HardwareResponse": {
+        "properties": {
+          "basis": {
+            "title": "Basis",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HardwareItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source": {
+            "enum": [
+              "database",
+              "bundled"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "detail",
+          "basis",
+          "items"
+        ],
+        "title": "HardwareResponse",
+        "type": "object"
+      },
       "Health": {
         "properties": {
           "database": {
@@ -1153,6 +1225,28 @@
         "summary": "Grid Heatmap",
         "tags": [
           "grid"
+        ]
+      }
+    },
+    "/hardware": {
+      "get": {
+        "description": "The hardware library: one accelerator per row with its vendor-rated board power.\n\nWatts are a rating, not measured draw; the Plan form lets you override them per job.",
+        "operationId": "list_hardware_hardware_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HardwareResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Hardware",
+        "tags": [
+          "hardware"
         ]
       }
     },

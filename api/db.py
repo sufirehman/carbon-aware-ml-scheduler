@@ -48,6 +48,8 @@ def get_engine() -> Engine:
     url = database_url()
     if url is None:
         raise DatabaseNotConfigured("DATABASE_URL is not set")
+    if url.startswith("sqlite"):  # tests and local experiments
+        return create_engine(url)
     # Neon closes idle connections; pre-ping avoids errors after the pooler drops one.
     return create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5,
                          connect_args={"connect_timeout": 10})
