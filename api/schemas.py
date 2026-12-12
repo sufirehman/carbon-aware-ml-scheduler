@@ -209,6 +209,16 @@ class ForecastMeta(BaseModel):
     horizon_end: str
 
 
+class PlanSlot(BaseModel):
+    from_: str = Field(alias="from")
+    to: str
+    intensity: Optional[float] = None
+    kind: Literal["forecast", "actual"]
+    price: Optional[float] = Field(None, description="p/kWh as published; null where not yet published")
+
+    model_config = {"populate_by_name": True}
+
+
 class PlanResponse(BaseModel):
     name: Optional[str] = None
     objective: Literal["carbon", "balanced", "cost"]
@@ -228,6 +238,7 @@ class PlanResponse(BaseModel):
     hardware: PlanHardware
     prices: PlanPrices
     forecast: ForecastMeta
+    slots: list[PlanSlot] = Field(description="The forecast the plan was made on, to the end of the forecast")
 
 
 class Health(BaseModel):

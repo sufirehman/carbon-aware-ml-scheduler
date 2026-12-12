@@ -542,6 +542,11 @@ export interface components {
             recommended: "run_now" | "best_window" | "split";
             /** Resume Overhead Min */
             resume_overhead_min: number;
+            /**
+             * Slots
+             * @description The forecast the plan was made on, to the end of the forecast
+             */
+            slots: components["schemas"]["PlanSlot"][];
         };
         /** PlanSavings */
         PlanSavings: {
@@ -562,6 +567,25 @@ export interface components {
             minutes: number;
             /** Start */
             start: string;
+        };
+        /** PlanSlot */
+        PlanSlot: {
+            /** From */
+            from: string;
+            /** Intensity */
+            intensity?: number | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "forecast" | "actual";
+            /**
+             * Price
+             * @description p/kWh as published; null where not yet published
+             */
+            price?: number | null;
+            /** To */
+            to: string;
         };
         /** PriceSlot */
         PriceSlot: {

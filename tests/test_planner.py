@@ -210,6 +210,18 @@ def test_unpublished_prices_are_flagged_not_hidden():
     assert out["options"]["run_now"]["price_coverage"] == pytest.approx(110 / 120, abs=1e-3)
 
 
+def test_plan_includes_the_curve_it_was_made_on():
+    prices = prices_frame([20, 20, 20, 20])  # published only to 13:00
+    out = plan(VALUES, prices=prices)
+    curve = out["slots"]
+    assert curve[0]["from"] == "2026-12-11T11:00:00Z"  # the current slot, as in the forecast
+    assert curve[-1]["to"] == out["forecast"]["horizon_end"]
+    assert [c["intensity"] for c in curve] == [float(v) for v in VALUES]
+    assert [c["price"] for c in curve[:4]] == [20.0] * 4
+    assert all(c["price"] is None for c in curve[4:])  # never filled in
+    assert {c["kind"] for c in curve} == {"forecast"}
+
+
 def test_cost_objective_without_prices_falls_back_to_carbon():
     out = plan(VALUES, objective="cost")
     assert out["effective_objective"] == "carbon"

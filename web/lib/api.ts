@@ -17,8 +17,14 @@ export type PriceSlot = components["schemas"]["PriceSlot"];
 export type HardwareResponse = components["schemas"]["HardwareResponse"];
 export type HardwareItem = components["schemas"]["HardwareItem"];
 export type PlanOption = components["schemas"]["PlanOption"];
+export type PlanSlot = components["schemas"]["PlanSlot"];
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+/**
+ * The FastAPI backend (Render). Unset in production means "not connected yet": callers show that,
+ * rather than silently calling localhost from a visitor's browser.
+ */
+export const API_URL: string | null =
+  process.env.NEXT_PUBLIC_API_URL || (process.env.NODE_ENV === "production" ? null : "http://localhost:8000");
 
 export class ApiError extends Error {
   constructor(
@@ -30,6 +36,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (!API_URL) throw new ApiError(0, "The planner API is not connected yet (NEXT_PUBLIC_API_URL is not set).");
   const res = await fetch(`${API_URL}${path}`, {
     ...init,
     headers: { "Content-Type": "application/json", ...init?.headers },

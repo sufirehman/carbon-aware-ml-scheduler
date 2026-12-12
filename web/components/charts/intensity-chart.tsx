@@ -98,7 +98,7 @@ export function IntensityChart({
       marks.push({
         xAxis: X(deadline),
         lineStyle: { color: CHART.danger, type: "dashed", width: 2 },
-        label: { show: !compact, formatter: "deadline", position: "insideEndTop", color: CHART.danger, fontFamily: mono, fontSize: 12 },
+        label: { show: !compact, formatter: "deadline", position: "end", distance: 4, align: "right", color: CHART.danger, fontFamily: mono, fontSize: 12 },
       });
     }
 

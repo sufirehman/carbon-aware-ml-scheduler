@@ -142,6 +142,7 @@ def test_plan_returns_all_three_options_against_run_now(plan_client):
     assert p["prices"]["tariff"] == "E-1R-AGILE-24-10-01-C"
     assert p["energy_basis"].startswith("estimated")
     assert p["forecast"]["source"] == "cached"
+    assert p["slots"] and set(p["slots"][0]) == {"from", "to", "intensity", "kind", "price"}
 
 
 def test_plan_watts_override(plan_client):

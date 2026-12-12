@@ -1023,6 +1023,14 @@
           "resume_overhead_min": {
             "title": "Resume Overhead Min",
             "type": "number"
+          },
+          "slots": {
+            "description": "The forecast the plan was made on, to the end of the forecast",
+            "items": {
+              "$ref": "#/components/schemas/PlanSlot"
+            },
+            "title": "Slots",
+            "type": "array"
           }
         },
         "required": [
@@ -1042,7 +1050,8 @@
           "notes",
           "hardware",
           "prices",
-          "forecast"
+          "forecast",
+          "slots"
         ],
         "title": "PlanResponse",
         "type": "object"
@@ -1108,6 +1117,56 @@
           "minutes"
         ],
         "title": "PlanSegment",
+        "type": "object"
+      },
+      "PlanSlot": {
+        "properties": {
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "intensity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intensity"
+          },
+          "kind": {
+            "enum": [
+              "forecast",
+              "actual"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "p/kWh as published; null where not yet published",
+            "title": "Price"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "kind"
+        ],
+        "title": "PlanSlot",
         "type": "object"
       },
       "PriceSlot": {

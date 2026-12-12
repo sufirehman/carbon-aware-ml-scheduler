@@ -381,6 +381,7 @@ def make_plan(df: pd.DataFrame, job: JobSpec, prices: Optional[pd.DataFrame] = N
         "now": _iso(now),
         "energy_basis": ENERGY_BASIS,
         "notes": notes,
+        "slots": _curve(usable, prices),
         "forecast": {
             "region": attrs.get("region"),
             "source": attrs.get("source"),
@@ -389,6 +390,22 @@ def make_plan(df: pd.DataFrame, job: JobSpec, prices: Optional[pd.DataFrame] = N
             "horizon_end": _iso(horizon_end),
         },
     }
+
+
+def _curve(usable: pd.DataFrame, prices: Optional[pd.DataFrame]) -> list[dict]:
+    """The forecast the plan was made on, slot by slot (to the end of the forecast), with the
+    published price where there is one (None otherwise, never filled in)."""
+    intensity = intensity_series(usable)
+    price = align_prices(usable, prices)
+    has_actual = usable["actual"].notna() if "actual" in usable else pd.Series(False, index=usable.index)
+    kind = np.where(has_actual, "actual", "forecast")
+    out = []
+    for (i, r), k in zip(usable.iterrows(), kind):
+        v, p = intensity.loc[i], price.loc[i]
+        out.append({"from": _iso(r["from"]), "to": _iso(r["to"]),
+                    "intensity": None if pd.isna(v) else round(float(v), 1), "kind": str(k),
+                    "price": None if pd.isna(p) else round(float(p), 2)})
+    return out
 
 
 def _segments_back(opt: dict, now: pd.Timestamp) -> list[tuple[float, float]]:
