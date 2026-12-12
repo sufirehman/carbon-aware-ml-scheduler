@@ -1,4 +1,4 @@
-"""Carbon-intensity data providers. Only NESO (GB) for now."""
+"""Data providers: NESO carbon intensity (GB) and Octopus Agile prices."""
 from .cache import FORECAST_CACHE, load_snapshot
 from .neso import (
     REGIONS,
@@ -12,8 +12,13 @@ from .neso import (
     fetch_regional_history,
     region_key,
 )
+from .octopus import REGION_LETTERS, AgileProvider, PricesUnavailable, align_prices
 
 __all__ = [
+    "REGION_LETTERS",
+    "AgileProvider",
+    "PricesUnavailable",
+    "align_prices",
     "FORECAST_CACHE",
     "REGIONS",
     "SIGNAL_LABEL",

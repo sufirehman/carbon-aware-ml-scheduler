@@ -10,7 +10,7 @@ from sqlalchemy import text
 import camltc
 
 from . import db
-from .routers import grid, plan
+from .routers import grid, plan, prices
 from .schemas import Health
 
 app = FastAPI(
@@ -28,6 +28,7 @@ app.add_middleware(
 )
 
 app.include_router(grid.router)
+app.include_router(prices.router)
 app.include_router(plan.router)
 
 

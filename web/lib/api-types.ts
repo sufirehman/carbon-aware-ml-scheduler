@@ -111,6 +111,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/prices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Prices
+         * @description Octopus Agile half-hourly unit rates for the region, from now to the end of publication.
+         *
+         *     Agile publishes the next day around 16:00 UK time; later slots are absent ("not yet published").
+         */
+        get: operations["prices_prices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -353,6 +375,37 @@ export interface components {
             /** Start */
             start: string;
         };
+        /** PriceSlot */
+        PriceSlot: {
+            /** From */
+            from: string;
+            /** Price */
+            price: number;
+            /** To */
+            to: string;
+        };
+        /** PricesResponse */
+        PricesResponse: {
+            /** Detail */
+            detail?: string | null;
+            /** Label */
+            label?: string | null;
+            /** Published Until */
+            published_until?: string | null;
+            /** Region */
+            region: string | null;
+            /** Slots */
+            slots: components["schemas"]["PriceSlot"][];
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "live" | "cached";
+            /** Tariff */
+            tariff?: string | null;
+            /** Unit */
+            unit: string;
+        };
         /** RankedWindow */
         RankedWindow: {
             /** Avg Intensity */
@@ -550,6 +603,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlanResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    prices_prices_get: {
+        parameters: {
+            query: {
+                /** @description NESO DNO region 1-14 (prices are regional; GB has no single price) */
+                region: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PricesResponse"];
                 };
             };
             /** @description Validation Error */

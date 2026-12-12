@@ -71,6 +71,25 @@ class HeatmapResponse(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class PriceSlot(BaseModel):
+    from_: str = Field(alias="from")
+    to: str
+    price: float
+
+    model_config = {"populate_by_name": True}
+
+
+class PricesResponse(BaseModel):
+    region: Optional[str]
+    source: Source
+    detail: Optional[str] = None
+    tariff: Optional[str] = None
+    unit: str
+    label: Optional[str] = None
+    published_until: Optional[str] = None
+    slots: list[PriceSlot]
+
+
 class GridResponse(BaseModel):
     """Also the shape of the web app's GET /api/snapshot."""
 

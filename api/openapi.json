@@ -672,6 +672,115 @@
         "title": "PlanWindow",
         "type": "object"
       },
+      "PriceSlot": {
+        "properties": {
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "price": {
+            "title": "Price",
+            "type": "number"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "price"
+        ],
+        "title": "PriceSlot",
+        "type": "object"
+      },
+      "PricesResponse": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "published_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published Until"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/PriceSlot"
+            },
+            "title": "Slots",
+            "type": "array"
+          },
+          "source": {
+            "enum": [
+              "live",
+              "cached"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "tariff": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tariff"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "region",
+          "source",
+          "unit",
+          "slots"
+        ],
+        "title": "PricesResponse",
+        "type": "object"
+      },
       "RankedWindow": {
         "properties": {
           "avg_intensity": {
@@ -1108,6 +1217,53 @@
         "summary": "Plan",
         "tags": [
           "plan"
+        ]
+      }
+    },
+    "/prices": {
+      "get": {
+        "description": "Octopus Agile half-hourly unit rates for the region, from now to the end of publication.\n\nAgile publishes the next day around 16:00 UK time; later slots are absent (\"not yet published\").",
+        "operationId": "prices_prices_get",
+        "parameters": [
+          {
+            "description": "NESO DNO region 1-14 (prices are regional; GB has no single price)",
+            "in": "query",
+            "name": "region",
+            "required": true,
+            "schema": {
+              "description": "NESO DNO region 1-14 (prices are regional; GB has no single price)",
+              "maximum": 14,
+              "minimum": 1,
+              "title": "Region",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PricesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prices",
+        "tags": [
+          "prices"
         ]
       }
     }
