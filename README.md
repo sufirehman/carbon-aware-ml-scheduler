@@ -202,6 +202,7 @@ alembic -c api/alembic.ini upgrade head
 uvicorn api.main:app --reload     # http://localhost:8000/docs
 python -m jobs.forecast_logger    # log one forecast to forecast_log
 python -m jobs.backfill --weeks 8      # one-off: 8 weeks of NESO history (heatmap + uncertainty band)
+                                       # production: Actions -> "Backfill history" -> Run workflow
 cd web && npm install && npm run dev   # needs web/.env.local with DATABASE_URL for /api/snapshot
 ```
 

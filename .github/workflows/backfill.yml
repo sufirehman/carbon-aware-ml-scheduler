@@ -1,0 +1,45 @@
+name: Backfill history
+
+# One-off (safe to re-run): loads NESO history into forecast_log for the clean-hours heatmap
+# and the uncertainty band, national + 14 regions. Rows are keyed by region + slot and
+# refreshed in place, so running it again never duplicates anything.
+# Actions -> "Backfill history" -> Run workflow. The default (8 weeks) is what the site uses.
+on:
+  workflow_dispatch:
+    inputs:
+      weeks:
+        description: "Weeks of NESO history to load"
+        type: choice
+        options: ["8", "4", "2", "1"]
+        default: "8"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forecast-logger # never at the same time as the logger (same table)
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      WEEKS: ${{ inputs.weeks || '8' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -e ".[api]"
+
+      - name: Apply migrations
+        run: alembic -c api/alembic.ini upgrade head
+
+      - name: Backfill ${{ inputs.weeks || '8' }} weeks of NESO history
+        run: python -m jobs.backfill --weeks "$WEEKS"
