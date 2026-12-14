@@ -6,7 +6,9 @@ const nextConfig: NextConfig = {
   partialPrefetching: true,
   async redirects() {
     // The v1 pricing page described a different product; until v2 pricing is set, send people to the beta.
-    return [{ source: "/pricing", destination: "/beta", permanent: false }];
+    // Phase V: the old app's placeholder pages (routes kept for later phases) also go to the beta.
+    const toBeta = ["/pricing", "/home", "/jobs", "/jobs/:id", "/ledger", "/lab", "/settings"];
+    return toBeta.map((source) => ({ source, destination: "/beta", permanent: false }));
   },
   turbopack: {
     rules: {

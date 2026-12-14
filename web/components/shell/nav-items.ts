@@ -1,13 +1,3 @@
-export const APP_NAV = [
-  { href: "/home", label: "Home" },
-  { href: "/plan", label: "Plan a job" },
-  { href: "/jobs", label: "Jobs" },
-  { href: "/grid", label: "Grid" },
-  { href: "/ledger", label: "Ledger & reports" },
-  { href: "/lab", label: "Lab" },
-  { href: "/settings", label: "Settings" },
-] as const;
-
 export const MARKETING_NAV = [
   { href: "/", label: "Home" },
   { href: "/calculator", label: "Calculator" },

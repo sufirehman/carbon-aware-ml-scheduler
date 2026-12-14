@@ -419,7 +419,7 @@ function PlanResults({ plan, form }: { plan: PlanResponse; form: PlanForm }) {
         <Card className="min-w-0 gap-0 rounded-2xl p-5 ring-line sm:p-7">
           <h3 className="text-lg font-semibold text-ink">Whole-run confidence</h3>
           <p className="mt-2">
-            <span className="inline-block rounded-md border border-line bg-page px-2.5 py-1 text-sm text-ink-2">Coming in Phase 2</span>
+            <span className="inline-block rounded-md border border-line bg-page px-2.5 py-1 text-sm text-ink-2">Not available yet</span>
           </p>
           <p className="mt-4 text-[15px] leading-relaxed text-ink-2">
             The chance that the run's average intensity stays under a threshold, from forecast error measured by lead
@@ -568,11 +568,6 @@ function PlanActions({ form, plan }: { form: PlanForm; plan?: PlanResponse }) {
           {codeCopied ? <Check className="size-4 text-brand" aria-hidden /> : <Copy className="size-4" aria-hidden />}
           {codeCopied ? "Copied" : "Copy code"}
         </Button>
-        {plan && (
-          <Button className="h-12 px-5 text-base font-semibold" disabled title="Starting and tracking jobs arrives in Phase 2">
-            Start with this plan
-          </Button>
-        )}
       </div>
       {showCode && (
         <Card className="min-w-0 gap-0 rounded-2xl p-5 ring-line sm:p-7">
