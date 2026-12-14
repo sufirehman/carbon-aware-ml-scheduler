@@ -75,7 +75,7 @@ def upgrade(url):
 def test_migration_creates_tables_and_matches_models(sqlite_url):
     engine = upgrade(sqlite_url)
     tables = set(inspect(engine).get_table_names())
-    assert {"forecast_log", "generation_mix", "jobs", "job_events", "hardware", "alembic_version"} <= tables
+    assert {"forecast_log", "generation_mix", "jobs", "job_events", "hardware", "waitlist", "alembic_version"} <= tables
     with engine.connect() as conn:
         watts = dict(conn.execute(text("select key, power_w from hardware")).fetchall())
         diff = compare_metadata(MigrationContext.configure(conn), Base.metadata)

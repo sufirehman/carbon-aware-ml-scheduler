@@ -150,3 +150,24 @@ class JobEvent(Base):
     data: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONType, nullable=True)
 
     job: Mapped[Job] = relationship(back_populates="events")
+
+
+class Waitlist(Base):
+    """Beta sign-ups (web/app/api/waitlist). Written by the web app; one row per email."""
+
+    __tablename__ = "waitlist"
+    __table_args__ = (
+        UniqueConstraint("email", name="uq_waitlist_email"),
+        Index("ix_waitlist_ip_hash_updated", "ip_hash", "updated_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(254))
+    gpus: Mapped[str] = mapped_column(String(200))
+    tariff: Mapped[str] = mapped_column(String(16))  # agile | other_tou | fixed | not_sure
+    monthly_bill: Mapped[str] = mapped_column(String(200))
+    would_pay: Mapped[str] = mapped_column(String(8))  # yes | maybe | no
+    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ip_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)  # salted SHA-256, never the IP
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
