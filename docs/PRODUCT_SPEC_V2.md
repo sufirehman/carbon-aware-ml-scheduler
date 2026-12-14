@@ -129,7 +129,7 @@ Plain, specific and honest. No invented numbers: every figure on the page comes 
 - *Does it work with cloud GPUs?* No. Cloud prices don't change by the hour, so there's nothing to save.
 - *Is it safe to run on my machine?* The agent is open source, never runs remote commands, and has a dry-run mode that only recommends. Any power limit it sets is undone when it stops.
 - *What about carbon?* Cheaper hours are often cleaner hours. CAML-TC shows CO₂ saved too, using live UK grid data.
-- *Who's behind it?* Sufiyan Ul Rehman, a computing lecturer whose research on carbon-aware ML scheduling was published at IEEE EEEIC 2026.
+- *Who's behind it?* Sufiyan Ul Rehman, an AI researcher and computing lecturer at universities in London. CAML-TC grew out of his peer-reviewed research on carbon-aware scheduling for machine learning, published at IEEE EEEIC 2026.
 
 **Waitlist form (4 questions)**
 

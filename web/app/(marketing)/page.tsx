@@ -36,7 +36,7 @@ const FAQ = [
   },
   {
     q: "Who's behind it?",
-    a: "Sufiyan Ul Rehman, a computing lecturer whose research on carbon-aware ML scheduling was published at IEEE EEEIC 2026.",
+    a: "Sufiyan Ul Rehman, an AI researcher and computing lecturer at universities in London. CAML-TC grew out of his peer-reviewed research on carbon-aware scheduling for machine learning, published at IEEE EEEIC 2026.",
   },
 ];
 
