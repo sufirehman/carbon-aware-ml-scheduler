@@ -54,6 +54,15 @@ export default function PrivacyPage() {
           </p>
         </Section>
 
+        <Section title="Website analytics">
+          <p>
+            We use Vercel Web Analytics to count visits to our public pages, and two events: when the calculator is used (with the
+            tariff type picked) and when someone joins the waitlist (with no answers or email). It sets no cookies, and it does not
+            identify you: visits are counted with a short-lived anonymous identifier that Vercel discards within a day. We only ever see
+            totals.
+          </p>
+        </Section>
+
         <Section title="Why we use it">
           <ul className="list-disc space-y-1.5 pl-6">
             <li>To email you about the beta: when it opens, and to ask whether you would like a short call about how you run your GPUs.</li>

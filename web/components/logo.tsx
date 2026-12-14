@@ -7,7 +7,7 @@ export function Logo({ href = "/" }: { href?: string }) {
       <span className="grid size-9 place-items-center rounded-lg bg-brand text-white">
         <Activity className="size-5" strokeWidth={2.5} aria-hidden />
       </span>
-      <span className="font-mono text-lg font-semibold tracking-tight text-ink">CAML-TC</span>
+      <span className="font-mono text-lg font-semibold tracking-tight whitespace-nowrap text-ink">CAML-TC</span>
     </Link>
   );
 }

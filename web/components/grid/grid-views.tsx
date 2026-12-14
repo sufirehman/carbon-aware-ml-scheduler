@@ -4,9 +4,9 @@ import { useMemo } from "react";
 import { ArrowDown, ArrowRight, ArrowUp } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { DataLabel } from "@/components/data-label";
-import { ChartLegend, IntensityChart, type Highlight } from "@/components/charts/intensity-chart";
+import { IntensityChart, type Highlight } from "@/components/charts/intensity-chart";
 import { cleanestWindow, slotValue, useGridSnapshot, type GridView } from "@/lib/snapshot";
-import { fmtAge, fmtDateTime, fmtDayTime, fmtDuration, fmtG, fmtTime } from "@/lib/format";
+import { fmtAge, fmtDateTime, fmtDuration, fmtG, fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /* ---------- shared bits ---------- */
@@ -142,73 +142,3 @@ export function HomeGridCard() {
   );
 }
 
-/* ---------- Landing hero card ---------- */
-
-export function LandingGridCard() {
-  const state = useGridSnapshot();
-  const view = state.status === "ready" ? state.view : null;
-  const highlight = useClean(view, 4);
-  const clean = view ? cleanestWindow(view, 4) : null;
-  const base = view ? runNowAvg(view, 4) : null;
-  const pct = clean && base ? ((base - clean.avg) / base) * 100 : null;
-
-  return (
-    <Card className="gap-0 rounded-2xl p-6 shadow-[0_12px_32px_-12px_rgba(11,18,32,0.12)] ring-line">
-      <div className="flex items-center justify-between gap-3">
-        <div className="text-[15px] font-semibold text-ink">GB grid · next 48 hours</div>
-        {view && <DataLabel kind={view.stale ? "cached" : "forecast"}>{fmtTime(view.fetchedAt)}</DataLabel>}
-      </div>
-      {state.status === "error" ? (
-        <div className="mt-4">
-          <SnapshotError error={state.error} />
-        </div>
-      ) : (
-        <>
-          <div className="mt-4 flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <div className="text-sm text-ink-2">Now</div>
-              <div className="flex items-baseline gap-2">
-                <span className="num text-5xl font-semibold text-ink">{view ? fmtG(view.current?.value) : "–"}</span>
-                <span className="num text-sm text-ink-2">gCO₂/kWh</span>
-              </div>
-            </div>
-            {clean && (
-              <div className="rounded-lg border border-brand-line bg-brand-tint px-4 py-2.5">
-                <div className="text-[13px] text-brand">Cleanest 4h window, next 24h</div>
-                <div className="num text-[15px] font-medium text-ink">
-                  {fmtTime(clean.start)}–{fmtTime(clean.end)} · {Math.round(clean.avg)} g
-                  {pct != null && pct >= 0.5 ? ` · −${Math.round(pct)}% vs now` : ""}
-                </div>
-              </div>
-            )}
-          </div>
-          <div className="mt-4">
-            {view && view.slots.length === 0 ? (
-              <LiveDataUnavailable view={view} height={230} />
-            ) : view ? (
-              <IntensityChart
-                slots={view.slots}
-                now={view.now}
-                highlight={highlight}
-                band={view.snapshot.band}
-                compact
-                height={230}
-                ariaLabel="GB carbon intensity forecast for the next 48 hours"
-              />
-            ) : (
-              <Loading height={230} />
-            )}
-          </div>
-          {view && view.slots.length > 0 && (
-            <div className="mt-3">
-              <ChartLegend band={!!view.snapshot.band} clean="Cleanest 4h, next 24h" />
-            </div>
-          )}
-          <p className="mt-2 text-[13px] text-ink-2">
-            Average intensity (NESO), not marginal{view?.snapshot.band ? ` · band: estimated from ${view.snapshot.band.weeks} weeks of forecast error` : ""}
-          </p>
-        </>
-      )}
-    </Card>
-  );
-}

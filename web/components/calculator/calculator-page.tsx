@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Check, Link2 } from "lucide-react";
+import { track } from "@vercel/analytics";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { DataLabel } from "@/components/data-label";
@@ -23,7 +24,7 @@ import type { PriceHistory } from "@/lib/server/prices";
 import { DEFAULT_HOST_WATTS, formError, formFromQuery, MAX_WITHIN, queryFromForm, type CalcForm } from "@/lib/calculator-form";
 import { REGIONS } from "@/lib/regions";
 import { useJson, type JsonState } from "@/lib/snapshot";
-import { fmtDayTime, fmtDuration, fmtTime } from "@/lib/format";
+import { fmtDayTime, fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const inputCls = "h-12 w-full min-w-0 rounded-lg border border-line bg-surface px-3.5 text-base text-ink";
@@ -65,7 +66,10 @@ export function CalculatorBody() {
         initial={form}
         hardware={hardware.status === "ready" ? hardware.data : null}
         hardwareFailed={hardware.status === "error"}
-        onSubmit={(f) => router.replace(`${pathname}?${queryFromForm(f)}`, { scroll: false })}
+        onSubmit={(f) => {
+          track("calculator_run", { tariff: f.tariff });
+          router.replace(`${pathname}?${queryFromForm(f)}`, { scroll: false });
+        }}
       />
       <div className="min-w-0 space-y-6">
         {gpuWatts == null ? (
@@ -254,15 +258,54 @@ type HistoryState = JsonState<PriceHistory>;
 
 const caption = (text: React.ReactNode) => <span className="font-mono text-[13px] text-ink-2">{text}</span>;
 
-function Row({ label, value, source, strong }: { label: React.ReactNode; value: string; source: React.ReactNode; strong?: boolean }) {
+/** Width of each value column when full power and a power limit are compared side by side. */
+const COL = "w-28 sm:w-36 shrink-0 text-right";
+
+/** One result line. `value` is one figure, or two (at full power, at the power limit) side by side. */
+function Row({ label, value, source, strong }: { label: React.ReactNode; value: string | [string, string]; source: React.ReactNode; strong?: boolean }) {
+  const cls = cn("num font-mono text-ink", strong ? "font-semibold text-brand" : "", Array.isArray(value) ? "text-xl sm:text-2xl" : strong ? "text-3xl" : "text-2xl");
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 border-t border-line py-4 first:border-t-0">
-      <div className="min-w-0">
-        <div className="text-base text-ink">{label}</div>
-        <div className="mt-1.5">{source}</div>
+    <div className="border-t border-line py-4 first:border-t-0">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+        <div className="min-w-0 text-base text-ink">{label}</div>
+        {Array.isArray(value) ? (
+          <div className="ml-auto flex gap-3">
+            <div className={cn(cls, COL, strong ? "text-ink" : "")}>{value[0]}</div>
+            <div className={cn(cls, COL)}>{value[1]}</div>
+          </div>
+        ) : (
+          <div className={cls}>{value}</div>
+        )}
       </div>
-      <div className={cn("num font-mono text-ink", strong ? "text-3xl font-semibold text-brand" : "text-2xl")}>{value}</div>
+      <div className="mt-1.5">{source}</div>
     </div>
+  );
+}
+
+/** Column headings over two-value rows. */
+function CompareHeads({ limitPct }: { limitPct: number }) {
+  return (
+    <div className="mt-4 flex justify-end gap-3 text-sm font-medium text-ink-2">
+      <span className={COL}>At full power</span>
+      <span className={cn(COL, "text-brand")}>At {limitPct}% limit</span>
+    </div>
+  );
+}
+
+function LimitWarning() {
+  return (
+    <p className="mt-3 rounded-xl border border-warn-line bg-warn-bg p-4 text-[15px] text-warn">
+      Assumes the job takes the same time; real speed impact varies by card and workload. Measure before relying on it.
+    </p>
+  );
+}
+
+/** The capped draw, as a source label: "2 × 575 W × 70% + 150 W host = 955 W". */
+function LimitDraw({ input, limitPct }: { input: Pick<CalcInput, "gpuWatts" | "count" | "hostWatts">; limitPct: number }) {
+  return (
+    <DataLabel kind="estimated" className="inline whitespace-normal leading-7 box-decoration-clone">
+      {input.count} × {input.gpuWatts} W × {limitPct}% + {input.hostWatts} W host = {Math.round(limitedKw(input, limitPct) * 1000)} W
+    </DataLabel>
   );
 }
 
@@ -294,7 +337,7 @@ function Results({
   const input: CalcInput = { gpuWatts, count: form.count, hostWatts: form.hostWatts, hours: form.hours };
   const kw = totalKw(input);
   const energy = (
-    <DataLabel kind="estimated" className="whitespace-normal">
+    <DataLabel kind="estimated" className="inline whitespace-normal leading-7 box-decoration-clone">
       {form.count} × {gpuWatts} W ({wattsSource}) + {form.hostWatts} W host = {Math.round(kw * 1000)} W
     </DataLabel>
   );
@@ -303,6 +346,7 @@ function Results({
     if (form.fixedP == null) return <Notice>Enter your unit rate in p/kWh to calculate.</Notice>;
     const job = fixedCost(input, form.fixedP);
     const month = fixedMonthly(kw, form.hoursPerDay, form.fixedP);
+    const limited = form.limitPct != null ? fixedMonthly(limitedKw(input, form.limitPct), form.hoursPerDay, form.fixedP) : null;
     const rate = caption(`your input · ${form.fixedP} p/kWh, excludes the standing charge`);
     return (
       <>
@@ -317,10 +361,36 @@ function Results({
           </p>
         </ResultCard>
         <ResultCard title={`${fmtHours(form.hoursPerDay)} a day, for ${MONTH_DAYS} days`}>
-          <div className="mt-3">
-            <Row label="Energy" value={`${kwh(month.kwhPerDay * MONTH_DAYS)} kWh`} source={energy} />
-            <Row label="Cost" value={fmtPounds(month.pence)} source={rate} strong />
-          </div>
+          {limited ? (
+            <>
+              <LimitWarning />
+              <CompareHeads limitPct={form.limitPct!} />
+              <div className="mt-1">
+                <Row
+                  label="Energy"
+                  value={[`${kwh(month.kwhPerDay * MONTH_DAYS)} kWh`, `${kwh(limited.kwhPerDay * MONTH_DAYS)} kWh`]}
+                  source={
+                    <span className="flex flex-col items-start gap-1.5">
+                      {energy}
+                      <LimitDraw input={input} limitPct={form.limitPct!} />
+                    </span>
+                  }
+                />
+                <Row label="Cost per month" value={[fmtPounds(month.pence), fmtPounds(limited.pence)]} source={rate} strong />
+                <Row
+                  label="Cost per year"
+                  value={[fmtPounds((month.pence * 365) / MONTH_DAYS), fmtPounds((limited.pence * 365) / MONTH_DAYS)]}
+                  source={caption("the same daily cost over 365 days")}
+                  strong
+                />
+              </div>
+            </>
+          ) : (
+            <div className="mt-3">
+              <Row label="Energy" value={`${kwh(month.kwhPerDay * MONTH_DAYS)} kWh`} source={energy} />
+              <Row label="Cost" value={fmtPounds(month.pence)} source={rate} strong />
+            </div>
+          )}
         </ResultCard>
         {form.limitPct != null && (
           <PowerLimitCard input={input} limitPct={form.limitPct} fullPence={job.pence} costLabel="Cost, whenever it runs" rate={rate} />
@@ -359,7 +429,7 @@ function AgileResults({
   const now = useMemo(() => Date.now(), [prices, form]);
   const r = agileCost(prices.slots, input, now, form.within);
   const live = (
-    <DataLabel kind={prices.source} className="whitespace-normal">
+    <DataLabel kind={prices.source} className="inline whitespace-normal leading-7 box-decoration-clone">
       Octopus Agile, {prices.region} · {(prices.detail ?? "").replace(/^(live|cached) · /, "")}
     </DataLabel>
   );
@@ -422,7 +492,7 @@ function AgileResults({
         )}
       </ResultCard>
 
-      <HistoryCard form={form} kw={kw} energy={energy} history={history} />
+      <HistoryCard form={form} input={input} energy={energy} history={history} />
 
       {form.limitPct != null && r.now != null && (
         <PowerLimitCard
@@ -439,10 +509,16 @@ function AgileResults({
   );
 }
 
-function HistoryCard({ form, kw, energy, history }: { form: CalcForm; kw: number; energy: React.ReactNode; history: HistoryState }) {
+function HistoryCard({ form, input, energy, history }: { form: CalcForm; input: CalcInput; energy: React.ReactNode; history: HistoryState }) {
+  const kw = totalKw(input);
+  const capKw = form.limitPct != null ? limitedKw(input, form.limitPct) : null;
   const m = useMemo(
     () => (history.status === "ready" ? historyMonthly(history.data.slots, kw, form.hoursPerDay) : null),
     [history, kw, form.hoursPerDay],
+  );
+  const ml = useMemo(
+    () => (history.status === "ready" && capKw != null ? historyMonthly(history.data.slots, capKw, form.hoursPerDay) : null),
+    [history, capKw, form.hoursPerDay],
   );
   const title = `${fmtHours(form.hoursPerDay)} a day, for ${MONTH_DAYS} days`;
   if (history.status === "error")
@@ -464,7 +540,7 @@ function HistoryCard({ form, kw, energy, history }: { form: CalcForm; kw: number
     );
 
   const src = (
-    <DataLabel kind="actual" className="whitespace-normal">
+    <DataLabel kind="actual" className="inline whitespace-normal leading-7 box-decoration-clone">
       Octopus Agile, {history.data.region} · {fmtDate(m.first)} to {fmtDate(m.last)}
     </DataLabel>
   );
@@ -475,13 +551,50 @@ function HistoryCard({ form, kw, energy, history }: { form: CalcForm; kw: number
           Octopus returned {m.days.length} complete days, not {MONTH_DAYS}; the figures are scaled up from those days.
         </p>
       )}
-      <div className="mt-3">
-        <Row label="Energy" value={`${kwh(m.kwhPerDay * MONTH_DAYS)} kWh`} source={energy} />
-        <Row label="At each day's average price" value={fmtPounds(m.avgMonthPence)} source={src} />
-        <Row label={`In each day's cheapest ${fmtHours(form.hoursPerDay, true)} block`} value={fmtPounds(m.cheapestMonthPence)} source={src} />
-        <Row label="Difference per month" value={fmtPounds(m.monthDiffPence)} source={caption("average price minus cheapest block, per 30 days")} strong />
-        <Row label="Difference per year" value={fmtPounds(m.yearDiffPence)} source={caption("the same daily difference over 365 days")} strong />
-      </div>
+      {ml && form.limitPct != null ? (
+        <>
+          <LimitWarning />
+          <CompareHeads limitPct={form.limitPct} />
+          <div className="mt-1">
+            <Row
+              label="Energy"
+              value={[`${kwh(m.kwhPerDay * MONTH_DAYS)} kWh`, `${kwh(ml.kwhPerDay * MONTH_DAYS)} kWh`]}
+              source={
+                <span className="flex flex-col items-start gap-1.5">
+                  {energy}
+                  <LimitDraw input={input} limitPct={form.limitPct} />
+                </span>
+              }
+            />
+            <Row label="At each day's average price" value={[fmtPounds(m.avgMonthPence), fmtPounds(ml.avgMonthPence)]} source={src} />
+            <Row
+              label={`In each day's cheapest ${fmtHours(form.hoursPerDay, true)} block`}
+              value={[fmtPounds(m.cheapestMonthPence), fmtPounds(ml.cheapestMonthPence)]}
+              source={src}
+            />
+            <Row
+              label="Difference per month"
+              value={[fmtPounds(m.monthDiffPence), fmtPounds(ml.monthDiffPence)]}
+              source={caption("average price minus cheapest block, per 30 days")}
+              strong
+            />
+            <Row
+              label="Difference per year"
+              value={[fmtPounds(m.yearDiffPence), fmtPounds(ml.yearDiffPence)]}
+              source={caption("the same daily difference over 365 days")}
+              strong
+            />
+          </div>
+        </>
+      ) : (
+        <div className="mt-3">
+          <Row label="Energy" value={`${kwh(m.kwhPerDay * MONTH_DAYS)} kWh`} source={energy} />
+          <Row label="At each day's average price" value={fmtPounds(m.avgMonthPence)} source={src} />
+          <Row label={`In each day's cheapest ${fmtHours(form.hoursPerDay, true)} block`} value={fmtPounds(m.cheapestMonthPence)} source={src} />
+          <Row label="Difference per month" value={fmtPounds(m.monthDiffPence)} source={caption("average price minus cheapest block, per 30 days")} strong />
+          <Row label="Difference per year" value={fmtPounds(m.yearDiffPence)} source={caption("the same daily difference over 365 days")} strong />
+        </div>
+      )}
       <p className="mt-2 text-sm leading-relaxed text-ink-2">
         Estimate, based on your region&apos;s last 30 days of Agile prices: each day&apos;s cheapest block is one unbroken run inside
         that UK day (midnight to midnight), and the GPUs draw their full rated power. Past prices don&apos;t fix future ones; winter
@@ -508,16 +621,10 @@ function PowerLimitCard({
   const capped = limitedKw(input, limitPct);
   // Same hours and same start, so cost scales with power.
   const cappedPence = (fullPence * capped) / full;
-  const draw = (
-    <DataLabel kind="estimated" className="whitespace-normal">
-      {input.count} × {input.gpuWatts} W × {limitPct}% + {input.hostWatts} W host = {Math.round(capped * 1000)} W
-    </DataLabel>
-  );
+  const draw = <LimitDraw input={input} limitPct={limitPct} />;
   return (
     <ResultCard title={`What if you power-limit the GPUs to ${limitPct}%?`} aside={<DataLabel kind="estimated">what-if</DataLabel>}>
-      <p className="mt-3 rounded-xl border border-warn-line bg-warn-bg p-4 text-[15px] text-warn">
-        Assumes the job takes the same time; real speed impact varies by card and workload. Measure before relying on it.
-      </p>
+      <LimitWarning />
       <div className="mt-3">
         <Row label="Energy at the limit" value={`${kwh(capped * input.hours)} kWh`} source={draw} />
         <Row label={`${costLabel}, at the limit`} value={fmtPounds(cappedPence)} source={rate} />

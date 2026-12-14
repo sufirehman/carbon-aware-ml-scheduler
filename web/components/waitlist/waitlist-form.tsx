@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { track } from "@vercel/analytics";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { HONEYPOT, MAX_TEXT, QUESTIONS, TARIFFS, WOULD_PAY, validateSignup, type Invalid } from "@/lib/waitlist";
@@ -64,6 +65,7 @@ export function WaitlistForm() {
         setError({ field: out?.field, message: out?.error ?? "Something went wrong. Please try again." });
         return setBusy(false);
       }
+      track("waitlist_signup"); // no answers or email: just the count
       router.push("/beta/thanks");
     } catch {
       setError({ message: "Could not reach the server. Check your connection and try again." });

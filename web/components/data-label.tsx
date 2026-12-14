@@ -33,7 +33,7 @@ export function DataLabel({ kind, children, className }: { kind: DataKind; child
       )}
     >
       {NAMES[kind]}
-      {children && <span className="opacity-80">· {children}</span>}
+      {children && <span className="opacity-80">{" "}· {children}</span>}
     </span>
   );
 }
