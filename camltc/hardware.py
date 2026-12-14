@@ -23,7 +23,7 @@ DEFAULT_PROFILE = "a100"
 
 # The hardware library behind GET /hardware and the Plan form: one accelerator each, with the
 # vendor-rated board power (TDP / max board power from the spec sheet), not measured draw.
-# The database table is seeded from this list by migration (api/migrations/versions/0004_*);
+# The database table is seeded from this list by migrations (api/migrations/versions/0004_*, 0005_*);
 # tests/test_hardware.py fails if the two drift. Change it with a new migration.
 # (key, label, vendor, kind, rated watts)
 HARDWARE_LIBRARY: Tuple[Tuple[str, str, str, str, float], ...] = (
@@ -41,6 +41,12 @@ HARDWARE_LIBRARY: Tuple[Tuple[str, str, str, str, float], ...] = (
     ("h200", "NVIDIA H200 SXM", "NVIDIA", "gpu", 700.0),
     ("rtx3090", "NVIDIA RTX 3090", "NVIDIA", "gpu", 350.0),
     ("rtx4090", "NVIDIA RTX 4090", "NVIDIA", "gpu", 450.0),
+    # Consumer GeForce cards (migration 0005): NVIDIA spec pages, Total Graphics Power.
+    ("rtx3060-12gb", "NVIDIA RTX 3060 12GB", "NVIDIA", "gpu", 170.0),
+    ("rtx4060ti-16gb", "NVIDIA RTX 4060 Ti 16GB", "NVIDIA", "gpu", 165.0),
+    ("rtx4080-super", "NVIDIA RTX 4080 SUPER", "NVIDIA", "gpu", 320.0),
+    ("rtx5080", "NVIDIA RTX 5080", "NVIDIA", "gpu", 360.0),
+    ("rtx5090", "NVIDIA RTX 5090", "NVIDIA", "gpu", 575.0),
     ("rtx-a6000", "NVIDIA RTX A6000", "NVIDIA", "gpu", 300.0),
     ("rtx6000-ada", "NVIDIA RTX 6000 Ada", "NVIDIA", "gpu", 300.0),
     ("mi250x", "AMD Instinct MI250X", "AMD", "gpu", 560.0),

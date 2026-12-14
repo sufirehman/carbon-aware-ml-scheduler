@@ -9,18 +9,26 @@ from api import hardware as hw
 from api import main
 from camltc.hardware import HARDWARE_LIBRARY, library_watts
 
-MIGRATION = Path(__file__).resolve().parent.parent / "api" / "migrations" / "versions" / "0004_hardware_library.py"
+VERSIONS = Path(__file__).resolve().parent.parent / "api" / "migrations" / "versions"
+MIGRATION = VERSIONS / "0004_hardware_library.py"
 
 
-def _migration():
-    spec = importlib.util.spec_from_file_location("m0004", MIGRATION)
+def _load(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-def test_migration_seed_matches_the_camltc_library():
-    assert [tuple(r) for r in _migration().LIBRARY] == [tuple(r) for r in HARDWARE_LIBRARY]
+def test_migration_seeds_match_the_camltc_library():
+    seeded = [tuple(r) for r in _load(MIGRATION).LIBRARY] + [tuple(r) for r in _load(VERSIONS / "0005_consumer_gpus.py").ADDED]
+    assert len(seeded) == len(set(r[0] for r in seeded))
+    assert sorted(seeded) == sorted(tuple(r) for r in HARDWARE_LIBRARY)
+
+
+def test_consumer_cards_carry_nvidia_rated_power():
+    assert library_watts("rtx5090") == 575.0
+    assert library_watts("rtx4060ti-16gb") == 165.0
 
 
 def test_library_keys_are_unique_and_watts_positive():
