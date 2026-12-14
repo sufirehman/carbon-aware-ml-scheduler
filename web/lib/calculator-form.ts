@@ -21,6 +21,8 @@ export type CalcForm = {
   /** Fixed unit rate, p/kWh (fixed tariff only). */
   fixedP: number | null;
   hoursPerDay: number;
+  /** Optional what-if: every GPU power-limited to this % of its rated power. */
+  limitPct: number | null;
 };
 
 /** Same host overhead as the planner (camltc.planner.DEFAULT_HOST_WATTS). */
@@ -39,6 +41,7 @@ export const DEFAULT_FORM: CalcForm = {
   tariff: "agile",
   fixedP: null,
   hoursPerDay: 4,
+  limitPct: null,
 };
 
 function num(v: string | null, min: number, max: number, fallback: number, step = 0): number {
@@ -64,6 +67,7 @@ export function formFromQuery(q: URLSearchParams): CalcForm {
     tariff,
     fixedP: fixedRaw ? num(fixedRaw, 0, 500, NaN) || null : null,
     hoursPerDay: num(q.get("daily"), 0.5, 24, d.hoursPerDay, 0.5),
+    limitPct: q.get("limit") ? num(q.get("limit"), 10, 99, NaN, 1) || null : null,
   };
 }
 
@@ -79,6 +83,7 @@ export function queryFromForm(f: CalcForm): string {
   q.set("tariff", f.tariff);
   if (f.tariff === "fixed" && f.fixedP != null) q.set("p", String(f.fixedP));
   q.set("daily", String(f.hoursPerDay));
+  if (f.limitPct != null) q.set("limit", String(f.limitPct));
   return q.toString();
 }
 
@@ -91,6 +96,7 @@ export function formError(f: CalcForm): string | null {
   if (!(f.within >= f.hours)) return "Deadline: give the job at least its own length to finish.";
   if (f.within > MAX_WITHIN) return `Deadline: at most ${MAX_WITHIN} hours ahead (Agile is published about a day ahead).`;
   if (!(f.hoursPerDay >= 0.5 && f.hoursPerDay <= 24)) return "Hours a day: between 0.5 and 24.";
+  if (f.limitPct != null && !(f.limitPct >= 10 && f.limitPct <= 99)) return "Power limit: between 10% and 99%, or empty for none.";
   if (f.tariff === "fixed" && !(f.fixedP != null && f.fixedP > 0 && f.fixedP <= 500)) return "Fixed tariff: enter your unit rate in p/kWh.";
   return null;
 }

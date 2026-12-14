@@ -124,45 +124,87 @@ export function agileCost(slots: PriceSlot[], input: CalcInput, now: number, dea
   return { ...base, now: runNow, cheapest, savedPence };
 }
 
-export type MonthlyResult = {
+const londonDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" });
+const londonClock = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+/** UK calendar date, "2026-12-14". */
+export const ukDate = (ms: number) => londonDate.format(ms);
+const ukClock = (ms: number) => londonClock.format(ms);
+
+/**
+ * True when the published prices end on today's UK date: tomorrow's prices (which usually hold
+ * the cheapest overnight hours) are not out yet, so a capped search may improve later today.
+ */
+export function nextDayPending(publishedUntil: number, now: number): boolean {
+  return ukDate(publishedUntil - 1) === ukDate(now);
+}
+
+export type HistoryDay = { date: string; avgPence: number; cheapestPence: number; cheapest: Window };
+
+export type HistoryMonthly = {
+  /** Complete UK days the estimate uses (normally 30; fewer if Octopus has gaps). */
+  days: HistoryDay[];
   kwhPerDay: number;
-  /** Mean of every published price from now, as if the daily hours ran at random times. */
-  anyTimePence: number;
-  /** The cheapest unbroken N-hour window in the published prices, every day. */
-  cheapestPence: number | null;
-  cheapestWindow: Window | null;
-  /** Hours of published prices the estimate is based on. */
-  basisHours: number;
+  /** Per MONTH_DAYS days: running at each day's average price, and in each day's cheapest block. */
+  avgMonthPence: number;
+  cheapestMonthPence: number;
+  monthDiffPence: number;
+  yearDiffPence: number;
+  first: string;
+  last: string;
 };
 
 /**
- * Monthly estimate for `hoursPerDay` a day, over MONTH_DAYS days, assuming every day is priced
- * like the published prices from now. An estimate, and labelled so: Agile changes daily.
+ * Monthly estimate from actual past Agile prices: for each complete UK day, N hours a day at that
+ * day's average price against the cheapest unbroken N-hour block inside the day. The mean daily
+ * difference is scaled to MONTH_DAYS days and to 365 days.
  */
-export function agileMonthly(slots: PriceSlot[], kw: number, hoursPerDay: number, now: number): MonthlyResult | null {
-  const st = steps(slots).filter((s) => s.to > now);
-  if (st.length === 0 || kw <= 0 || hoursPerDay <= 0) return null;
-  let ms = 0;
-  let weighted = 0;
-  for (const s of st) {
-    const d = s.to - Math.max(s.from, now);
-    ms += d;
-    weighted += d * s.price;
+export function historyMonthly(slots: PriceSlot[], kw: number, hoursPerDay: number): HistoryMonthly | null {
+  if (kw <= 0 || hoursPerDay <= 0 || hoursPerDay > 24) return null;
+  const byDay = new Map<string, Step[]>();
+  for (const s of steps(slots)) {
+    const key = ukDate(s.from);
+    if (!byDay.has(key)) byDay.set(key, []);
+    byDay.get(key)!.push(s);
   }
-  const meanPrice = weighted / ms;
-  const kwhPerDay = kw * hoursPerDay;
-
-  const first = Math.max(st[0].from, now);
-  const until = coveredUntil(st, first) ?? first;
-  const cheapestWindow = cheapestOf(st, kw, hoursPerDay, starts(first, until - hoursPerDay * HOUR));
+  const days: HistoryDay[] = [];
+  for (const [date, st] of byDay) {
+    const start = st[0].from;
+    const end = st[st.length - 1].to;
+    // A complete day: midnight to midnight UK time, no gaps (23 or 25 hours on clock-change days).
+    const contiguous = st.every((s, i) => i === 0 || s.from === st[i - 1].to);
+    if (!contiguous || ukClock(start) !== "00:00" || ukClock(end) !== "00:00" || ukDate(end - 1) !== date) continue;
+    if (end - start < hoursPerDay * HOUR) continue;
+    let weighted = 0;
+    for (const s of st) weighted += (s.to - s.from) * s.price;
+    const meanPrice = weighted / (end - start);
+    const cheapest = cheapestOf(st, kw, hoursPerDay, starts(start, end - hoursPerDay * HOUR));
+    if (!cheapest) continue;
+    days.push({ date, avgPence: kw * hoursPerDay * meanPrice, cheapestPence: cheapest.pence, cheapest });
+  }
+  days.sort((a, b) => a.date.localeCompare(b.date));
+  days.splice(0, Math.max(0, days.length - MONTH_DAYS)); // the most recent 30 complete days
+  if (days.length === 0) return null;
+  const mean = (f: (d: HistoryDay) => number) => days.reduce((a, d) => a + f(d), 0) / days.length;
+  const avgDay = mean((d) => d.avgPence);
+  const cheapDay = mean((d) => d.cheapestPence);
   return {
-    kwhPerDay,
-    anyTimePence: kwhPerDay * meanPrice * MONTH_DAYS,
-    cheapestPence: cheapestWindow ? cheapestWindow.pence * MONTH_DAYS : null,
-    cheapestWindow,
-    basisHours: ms / HOUR,
+    days,
+    kwhPerDay: kw * hoursPerDay,
+    avgMonthPence: avgDay * MONTH_DAYS,
+    cheapestMonthPence: cheapDay * MONTH_DAYS,
+    monthDiffPence: (avgDay - cheapDay) * MONTH_DAYS,
+    yearDiffPence: (avgDay - cheapDay) * 365,
+    first: days[0].date,
+    last: days[days.length - 1].date,
   };
 }
+
+/**
+ * Draw with every GPU capped at `limitPct` of its rated power (the host is unchanged). A what-if:
+ * it assumes the job still takes the same time, which real cards and workloads may not.
+ */
+export const limitedKw = (i: Pick<CalcInput, "gpuWatts" | "count" | "hostWatts">, limitPct: number) =>
+  (i.gpuWatts * i.count * (limitPct / 100) + i.hostWatts) / 1000;
 
 /** Fixed p/kWh: timing changes nothing, so there is one cost and no saving. */
 export function fixedCost(input: CalcInput, pPerKwh: number) {

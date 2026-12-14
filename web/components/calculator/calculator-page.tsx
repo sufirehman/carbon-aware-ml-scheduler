@@ -7,7 +7,19 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { DataLabel } from "@/components/data-label";
 import type { HardwareResponse, PricesResponse } from "@/lib/api";
-import { agileCost, agileMonthly, fixedCost, fixedMonthly, fmtPounds, MONTH_DAYS, totalKw, type CalcInput } from "@/lib/calculator";
+import {
+  agileCost,
+  fixedCost,
+  fixedMonthly,
+  fmtPounds,
+  historyMonthly,
+  limitedKw,
+  MONTH_DAYS,
+  nextDayPending,
+  totalKw,
+  type CalcInput,
+} from "@/lib/calculator";
+import type { PriceHistory } from "@/lib/server/prices";
 import { DEFAULT_HOST_WATTS, formError, formFromQuery, MAX_WITHIN, queryFromForm, type CalcForm } from "@/lib/calculator-form";
 import { REGIONS } from "@/lib/regions";
 import { useJson, type JsonState } from "@/lib/snapshot";
@@ -38,7 +50,9 @@ export function CalculatorBody() {
   const query = params.toString();
   const form = useMemo(() => formFromQuery(new URLSearchParams(query)), [query]);
   const hardware = useJson<HardwareResponse>("/api/hardware");
-  const prices = useJson<PricesResponse>(form.tariff === "agile" ? `/api/prices?region=${form.region}` : null);
+  const agile = form.tariff === "agile";
+  const prices = useJson<PricesResponse>(agile ? `/api/prices?region=${form.region}` : null);
+  const history = useJson<PriceHistory>(agile ? `/api/prices/history?region=${form.region}` : null);
 
   const items = hardware.status === "ready" ? hardware.data.items.filter((i) => i.kind === "gpu") : [];
   const item = items.find((i) => i.key === form.gpu);
@@ -63,7 +77,13 @@ export function CalculatorBody() {
             <Loading />
           )
         ) : (
-          <Results form={form} gpuWatts={gpuWatts} wattsSource={form.watts != null ? "your input" : "rated board power, NVIDIA spec sheet"} prices={prices} />
+          <Results
+            form={form}
+            gpuWatts={gpuWatts}
+            wattsSource={form.watts != null ? "your input" : `rated board power, ${item?.vendor ?? "vendor"} spec sheet`}
+            prices={prices}
+            history={history}
+          />
         )}
         <ShareLink />
       </div>
@@ -201,6 +221,19 @@ function CalcFormCard({
           <input className={inputCls + " num"} type="number" min={0.5} max={24} step={0.5} value={f.hoursPerDay} onChange={(e) => set("hoursPerDay", +e.target.value)} />
         </Field>
 
+        <Field label="Power limit what-if (% of rated power)" hint="Optional, e.g. 70. Empty for no limit.">
+          <input
+            className={inputCls + " num"}
+            type="number"
+            min={10}
+            max={99}
+            step={1}
+            value={f.limitPct ?? ""}
+            placeholder="no limit"
+            onChange={(e) => set("limitPct", e.target.value === "" ? null : Math.round(+e.target.value))}
+          />
+        </Field>
+
         {error && (
           <p className="rounded-lg border border-warn-line bg-warn-bg p-3 text-[15px] text-warn" role="alert">
             {error}
@@ -217,6 +250,9 @@ function CalcFormCard({
 /* ---------------------------------------------------------------------------------------- */
 
 type PricesState = JsonState<PricesResponse>;
+type HistoryState = JsonState<PriceHistory>;
+
+const caption = (text: React.ReactNode) => <span className="font-mono text-[13px] text-ink-2">{text}</span>;
 
 function Row({ label, value, source, strong }: { label: React.ReactNode; value: string; source: React.ReactNode; strong?: boolean }) {
   return (
@@ -230,7 +266,31 @@ function Row({ label, value, source, strong }: { label: React.ReactNode; value: 
   );
 }
 
-function Results({ form, gpuWatts, wattsSource, prices }: { form: CalcForm; gpuWatts: number; wattsSource: string; prices: PricesState }) {
+function ResultCard({ title, aside, children }: { title: React.ReactNode; aside?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <Card className="gap-0 rounded-2xl p-5 ring-line sm:p-7">
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
+        <h2 className="text-xl font-semibold text-ink">{title}</h2>
+        {aside}
+      </div>
+      {children}
+    </Card>
+  );
+}
+
+function Results({
+  form,
+  gpuWatts,
+  wattsSource,
+  prices,
+  history,
+}: {
+  form: CalcForm;
+  gpuWatts: number;
+  wattsSource: string;
+  prices: PricesState;
+  history: HistoryState;
+}) {
   const input: CalcInput = { gpuWatts, count: form.count, hostWatts: form.hostWatts, hours: form.hours };
   const kw = totalKw(input);
   const energy = (
@@ -243,11 +303,10 @@ function Results({ form, gpuWatts, wattsSource, prices }: { form: CalcForm; gpuW
     if (form.fixedP == null) return <Notice>Enter your unit rate in p/kWh to calculate.</Notice>;
     const job = fixedCost(input, form.fixedP);
     const month = fixedMonthly(kw, form.hoursPerDay, form.fixedP);
-    const rate = <span className="font-mono text-[13px] text-ink-2">your input · {form.fixedP} p/kWh, excludes the standing charge</span>;
+    const rate = caption(`your input · ${form.fixedP} p/kWh, excludes the standing charge`);
     return (
       <>
-        <Card className="gap-0 rounded-2xl p-5 ring-line sm:p-7">
-          <h2 className="text-xl font-semibold text-ink">This {fmtHours(form.hours, true)} job</h2>
+        <ResultCard title={`This ${fmtHours(form.hours, true)} job`}>
           <div className="mt-3">
             <Row label="Energy" value={`${kwh(job.kwh)} kWh`} source={energy} />
             <Row label="Cost, whenever it runs" value={fmtPounds(job.pence)} source={rate} strong />
@@ -256,16 +315,16 @@ function Results({ form, gpuWatts, wattsSource, prices }: { form: CalcForm; gpuW
             A fixed rate costs the same at every hour, so moving the job saves nothing. Savings need a tariff whose price changes through
             the day, such as Octopus Agile.
           </p>
-        </Card>
-        <Card className="gap-0 rounded-2xl p-5 ring-line sm:p-7">
-          <h2 className="text-xl font-semibold text-ink">
-            {fmtHours(form.hoursPerDay)} a day, for {MONTH_DAYS} days
-          </h2>
+        </ResultCard>
+        <ResultCard title={`${fmtHours(form.hoursPerDay)} a day, for ${MONTH_DAYS} days`}>
           <div className="mt-3">
             <Row label="Energy" value={`${kwh(month.kwhPerDay * MONTH_DAYS)} kWh`} source={energy} />
             <Row label="Cost" value={fmtPounds(month.pence)} source={rate} strong />
           </div>
-        </Card>
+        </ResultCard>
+        {form.limitPct != null && (
+          <PowerLimitCard input={input} limitPct={form.limitPct} fullPence={job.pence} costLabel="Cost, whenever it runs" rate={rate} />
+        )}
       </>
     );
   }
@@ -278,7 +337,7 @@ function Results({ form, gpuWatts, wattsSource, prices }: { form: CalcForm; gpuW
       </Notice>
     );
   if (prices.status !== "ready") return <Loading />;
-  return <AgileResults form={form} input={input} kw={kw} energy={energy} prices={prices.data} />;
+  return <AgileResults form={form} input={input} kw={kw} energy={energy} prices={prices.data} history={history} />;
 }
 
 function AgileResults({
@@ -287,75 +346,72 @@ function AgileResults({
   kw,
   energy,
   prices,
+  history,
 }: {
   form: CalcForm;
   input: CalcInput;
   kw: number;
   energy: React.ReactNode;
   prices: PricesResponse;
+  history: HistoryState;
 }) {
   // "Now" is when these prices and inputs were last calculated; the times shown let it be checked.
   const now = useMemo(() => Date.now(), [prices, form]);
   const r = agileCost(prices.slots, input, now, form.within);
-  const m = agileMonthly(prices.slots, kw, form.hoursPerDay, now);
   const live = (
     <DataLabel kind={prices.source} className="whitespace-normal">
       Octopus Agile, {prices.region} · {(prices.detail ?? "").replace(/^(live|cached) · /, "")}
     </DataLabel>
   );
+  const withAvg = (avg: number) => (
+    <span className="flex flex-wrap items-center gap-2">
+      {live}
+      {caption(`avg ${avg.toFixed(2)} p/kWh`)}
+    </span>
+  );
   const published = r.publishedUntil ? fmtDayTime(r.publishedUntil) : null;
+  const tomorrowPending = r.publishedUntil != null && nextDayPending(r.publishedUntil, now);
 
   return (
     <>
-      <Card className="gap-0 rounded-2xl p-5 ring-line sm:p-7">
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <h2 className="text-xl font-semibold text-ink">This {fmtHours(form.hours, true)} job</h2>
+      <ResultCard
+        title={`This ${fmtHours(form.hours, true)} job`}
+        aside={
           <span className="text-[15px] text-ink-2">
             finish by {fmtDayTime(r.deadline)}
             {r.deadlineCapped && " (end of published prices)"}
           </span>
-        </div>
+        }
+      >
         {r.deadlineCapped && r.now != null && (
           <p className="mt-3 rounded-xl border border-line bg-page p-4 text-[15px] text-ink-2">
             Agile prices are published up to {published}, so the search stops there rather than guessing later prices.
+            {tomorrowPending &&
+              " Tomorrow's prices, which usually include the cheapest overnight hours, are typically published in the afternoon. Check again then: the result may improve."}
           </p>
         )}
         {r.now == null ? (
           <div className="mt-4">
             <Notice>
-              Prices are only published up to {published ?? "a few hours ahead"}, which is too soon for a {fmtHours(form.hours, true)} job. Shorten
-              the job, or check back after Octopus publishes tomorrow&apos;s prices (usually in the afternoon, UK time).
+              Prices are only published up to {published ?? "a few hours ahead"}, which is too soon for a {fmtHours(form.hours, true)} job.
+              Shorten the job, or check back after Octopus publishes tomorrow&apos;s prices (typically in the afternoon, UK time).
             </Notice>
           </div>
         ) : (
           <div className="mt-3">
             <Row label="Energy" value={`${kwh(r.kwh)} kWh`} source={energy} />
-            <Row
-              label={`Start now (${fmtTime(r.now.start)}–${fmtTime(r.now.end)})`}
-              value={fmtPounds(r.now.pence)}
-              source={
-                <span className="flex flex-wrap items-center gap-2">
-                  {live}
-                  <span className="font-mono text-[13px] text-ink-2">avg {r.now.avgPrice.toFixed(2)} p/kWh</span>
-                </span>
-              }
-            />
+            <Row label={`Start now (${fmtTime(r.now.start)}–${fmtTime(r.now.end)})`} value={fmtPounds(r.now.pence)} source={withAvg(r.now.avgPrice)} />
             {r.cheapest ? (
               <>
                 <Row
                   label={`Cheapest start: ${fmtDayTime(r.cheapest.start)}–${fmtTime(r.cheapest.end)}`}
                   value={fmtPounds(r.cheapest.pence)}
-                  source={
-                    <span className="flex flex-wrap items-center gap-2">
-                      {live}
-                      <span className="font-mono text-[13px] text-ink-2">avg {r.cheapest.avgPrice.toFixed(2)} p/kWh</span>
-                    </span>
-                  }
+                  source={withAvg(r.cheapest.avgPrice)}
                 />
                 <Row
                   label="Saved against starting now"
                   value={fmtPounds(r.savedPence ?? 0)}
-                  source={<span className="font-mono text-[13px] text-ink-2">start now minus cheapest start, same job</span>}
+                  source={caption("start now minus cheapest start, same job")}
                   strong
                 />
               </>
@@ -364,57 +420,121 @@ function AgileResults({
             )}
           </div>
         )}
-      </Card>
+      </ResultCard>
 
-      <Card className="gap-0 rounded-2xl p-5 ring-line sm:p-7">
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <h2 className="text-xl font-semibold text-ink">
-            {fmtHours(form.hoursPerDay)} a day, for {MONTH_DAYS} days
-          </h2>
-          <DataLabel kind="estimated">from published prices</DataLabel>
-        </div>
-        {m == null ? (
-          <div className="mt-4">
-            <Notice>No published prices to estimate from.</Notice>
-          </div>
-        ) : (
-          <>
-            <div className="mt-3">
-              <Row label="Energy" value={`${kwh(m.kwhPerDay * MONTH_DAYS)} kWh`} source={energy} />
-              <Row
-                label="Run at any time of day"
-                value={fmtPounds(m.anyTimePence)}
-                source={<span className="font-mono text-[13px] text-ink-2">average of the published prices from now</span>}
-              />
-              {m.cheapestPence != null && m.cheapestWindow ? (
-                <Row
-                  label={`Run in the cheapest ${fmtHours(form.hoursPerDay)} each day`}
-                  value={fmtPounds(m.cheapestPence)}
-                  source={
-                    <span className="font-mono text-[13px] text-ink-2">
-                      priced like {fmtDayTime(m.cheapestWindow.start)}–{fmtTime(m.cheapestWindow.end)}, the cheapest window published
-                    </span>
-                  }
-                  strong
-                />
-              ) : (
-                <Notice>
-                  Fewer than {fmtHours(form.hoursPerDay)} of prices are published, so there is no cheapest daily window to show yet.
-                </Notice>
-              )}
-            </div>
-            <p className="mt-2 text-sm leading-relaxed text-ink-2">
-              Estimate: assumes every day is priced like the {fmtDuration(m.basisHours * 3_600_000)} of Agile prices published now, and
-              that the GPUs draw their full rated power. Agile changes daily, so real months will differ.
-            </p>
-          </>
-        )}
-      </Card>
+      <HistoryCard form={form} kw={kw} energy={energy} history={history} />
+
+      {form.limitPct != null && r.now != null && (
+        <PowerLimitCard
+          input={input}
+          limitPct={form.limitPct}
+          fullPence={(r.cheapest ?? r.now).pence}
+          costLabel={r.cheapest ? `Cost at the cheapest start (${fmtDayTime(r.cheapest.start)})` : "Cost starting now"}
+          rate={live}
+        />
+      )}
 
       <p className="text-sm leading-relaxed text-ink-2">{prices.label}</p>
     </>
   );
 }
+
+function HistoryCard({ form, kw, energy, history }: { form: CalcForm; kw: number; energy: React.ReactNode; history: HistoryState }) {
+  const m = useMemo(
+    () => (history.status === "ready" ? historyMonthly(history.data.slots, kw, form.hoursPerDay) : null),
+    [history, kw, form.hoursPerDay],
+  );
+  const title = `${fmtHours(form.hoursPerDay)} a day, for ${MONTH_DAYS} days`;
+  if (history.status === "error")
+    return (
+      <ResultCard title={title}>
+        <div className="mt-4">
+          <Notice>Past Agile prices for {REGIONS[form.region]} are unavailable right now ({history.error}), so there is no monthly estimate.</Notice>
+        </div>
+      </ResultCard>
+    );
+  if (history.status !== "ready") return <Loading />;
+  if (m == null)
+    return (
+      <ResultCard title={title}>
+        <div className="mt-4">
+          <Notice>Octopus returned no complete days of past prices for {REGIONS[form.region]}, so there is no monthly estimate.</Notice>
+        </div>
+      </ResultCard>
+    );
+
+  const src = (
+    <DataLabel kind="actual" className="whitespace-normal">
+      Octopus Agile, {history.data.region} · {fmtDate(m.first)} to {fmtDate(m.last)}
+    </DataLabel>
+  );
+  return (
+    <ResultCard title={title} aside={<span className="text-[15px] text-ink-2">based on your region&apos;s last 30 days of Agile prices</span>}>
+      {m.days.length < MONTH_DAYS && (
+        <p className="mt-3 rounded-xl border border-line bg-page p-4 text-[15px] text-ink-2">
+          Octopus returned {m.days.length} complete days, not {MONTH_DAYS}; the figures are scaled up from those days.
+        </p>
+      )}
+      <div className="mt-3">
+        <Row label="Energy" value={`${kwh(m.kwhPerDay * MONTH_DAYS)} kWh`} source={energy} />
+        <Row label="At each day's average price" value={fmtPounds(m.avgMonthPence)} source={src} />
+        <Row label={`In each day's cheapest ${fmtHours(form.hoursPerDay, true)} block`} value={fmtPounds(m.cheapestMonthPence)} source={src} />
+        <Row label="Difference per month" value={fmtPounds(m.monthDiffPence)} source={caption("average price minus cheapest block, per 30 days")} strong />
+        <Row label="Difference per year" value={fmtPounds(m.yearDiffPence)} source={caption("the same daily difference over 365 days")} strong />
+      </div>
+      <p className="mt-2 text-sm leading-relaxed text-ink-2">
+        Estimate, based on your region&apos;s last 30 days of Agile prices: each day&apos;s cheapest block is one unbroken run inside
+        that UK day (midnight to midnight), and the GPUs draw their full rated power. Past prices don&apos;t fix future ones; winter
+        and summer differ.
+      </p>
+    </ResultCard>
+  );
+}
+
+function PowerLimitCard({
+  input,
+  limitPct,
+  fullPence,
+  costLabel,
+  rate,
+}: {
+  input: CalcInput;
+  limitPct: number;
+  fullPence: number;
+  costLabel: string;
+  rate: React.ReactNode;
+}) {
+  const full = totalKw(input);
+  const capped = limitedKw(input, limitPct);
+  // Same hours and same start, so cost scales with power.
+  const cappedPence = (fullPence * capped) / full;
+  const draw = (
+    <DataLabel kind="estimated" className="whitespace-normal">
+      {input.count} × {input.gpuWatts} W × {limitPct}% + {input.hostWatts} W host = {Math.round(capped * 1000)} W
+    </DataLabel>
+  );
+  return (
+    <ResultCard title={`What if you power-limit the GPUs to ${limitPct}%?`} aside={<DataLabel kind="estimated">what-if</DataLabel>}>
+      <p className="mt-3 rounded-xl border border-warn-line bg-warn-bg p-4 text-[15px] text-warn">
+        Assumes the job takes the same time; real speed impact varies by card and workload. Measure before relying on it.
+      </p>
+      <div className="mt-3">
+        <Row label="Energy at the limit" value={`${kwh(capped * input.hours)} kWh`} source={draw} />
+        <Row label={`${costLabel}, at the limit`} value={fmtPounds(cappedPence)} source={rate} />
+        <Row
+          label="Difference against no limit"
+          value={fmtPounds(fullPence - cappedPence)}
+          source={caption(`${kwh(full * input.hours)} kWh without a limit; the host draw is unchanged`)}
+          strong
+        />
+      </div>
+    </ResultCard>
+  );
+}
+
+const dateFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+/** "2026-12-01" -> "1 Dec". */
+const fmtDate = (d: string) => dateFmt.format(new Date(`${d}T00:00:00Z`));
 
 /** fmtHours(3) = "3 hours"; fmtHours(3, true) = "3-hour", as in "a 3-hour job". */
 function fmtHours(h: number, adjective = false): string {

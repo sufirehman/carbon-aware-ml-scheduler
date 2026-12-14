@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { agileCost, agileMonthly, costPence, fixedCost, fixedMonthly, fmtPounds, MONTH_DAYS, totalKw, type PriceSlot } from "./calculator";
+import {
+  agileCost,
+  costPence,
+  fixedCost,
+  fixedMonthly,
+  fmtPounds,
+  historyMonthly,
+  limitedKw,
+  MONTH_DAYS,
+  nextDayPending,
+  totalKw,
+  type PriceSlot,
+} from "./calculator";
 import { DEFAULT_FORM, formError, formFromQuery, queryFromForm } from "./calculator-form";
 
 const T0 = Date.parse("2026-12-14T12:00:00Z");
@@ -91,29 +103,68 @@ describe("agileCost", () => {
   });
 });
 
-describe("agileMonthly", () => {
-  it("prices N hours a day at the mean published price and at the cheapest N-hour window", () => {
-    const m = agileMonthly(slots([30, 30, 5, 5, 30, 30, 30, 30]), 1, 1, T0)!;
-    expect(m.basisHours).toBe(4);
-    expect(m.kwhPerDay).toBe(1);
-    expect(m.anyTimePence).toBeCloseTo(23.75 * MONTH_DAYS);
-    expect(m.cheapestPence).toBeCloseTo(5 * MONTH_DAYS);
-    expect(m.cheapestWindow?.start).toBe(T0 + H);
+/** A whole UK day of half-hourly prices from `midnight` (UTC ms of local midnight). */
+function day(midnight: number, price: (slot: number) => number, n = 48): PriceSlot[] {
+  return slots(Array.from({ length: n }, (_, i) => price(i)), midnight);
+}
+
+describe("historyMonthly", () => {
+  // Winter: UK midnight is UTC midnight. Cheap 02:00-04:00 (slots 4-7) at 5p, else 25p.
+  const d1 = Date.parse("2026-12-01T00:00:00Z");
+  const D = 24 * H;
+  const cheapNight = (i: number) => (i >= 4 && i < 8 ? 5 : 25);
+
+  it("compares each day's cheapest N-hour block with that day's average, scaled to a month and a year", () => {
+    const m = historyMonthly([...day(d1, cheapNight), ...day(d1 + D, cheapNight)], 1, 2)!;
+    expect(m.days).toHaveLength(2);
+    expect(m.first).toBe("2026-12-01");
+    expect(m.last).toBe("2026-12-02");
+    const avg = (4 * 5 + 44 * 25) / 48; // time-weighted day average, p/kWh
+    expect(m.days[0].avgPence).toBeCloseTo(2 * avg);
+    expect(m.days[0].cheapestPence).toBeCloseTo(10);
+    expect(m.days[0].cheapest.start).toBe(d1 + 2 * H);
+    expect(m.monthDiffPence).toBeCloseTo((2 * avg - 10) * MONTH_DAYS);
+    expect(m.yearDiffPence).toBeCloseTo((2 * avg - 10) * 365);
+    expect(m.avgMonthPence - m.cheapestMonthPence).toBeCloseTo(m.monthDiffPence);
   });
 
-  it("has no cheapest window when the daily hours exceed what is published", () => {
-    const m = agileMonthly(slots([10, 10]), 1, 4, T0)!;
-    expect(m.cheapestPence).toBeNull();
-    expect(m.anyTimePence).toBeCloseTo(40 * MONTH_DAYS);
+  it("skips incomplete days and days with gaps", () => {
+    const partial = day(d1, cheapNight, 40);
+    const gappy = day(d1 + D, cheapNight).filter((_, i) => i !== 20);
+    const whole = day(d1 + 2 * D, cheapNight);
+    const m = historyMonthly([...partial, ...gappy, ...whole], 1, 2)!;
+    expect(m.days.map((d) => d.date)).toEqual(["2026-12-03"]);
   });
 
-  it("ignores prices before now", () => {
-    const m = agileMonthly(slots([100, 10, 10]), 1, 0.5, T0 + H / 2)!;
-    expect(m.anyTimePence).toBeCloseTo(5 * MONTH_DAYS);
+  it("uses UK days, including 23-hour clock-change days", () => {
+    // Sun 29 Mar 2026: clocks go forward, UK midnight is 00:00Z, the day is 23 hours (46 slots).
+    const m = historyMonthly(day(Date.parse("2026-03-29T00:00:00Z"), () => 20, 46), 1, 1)!;
+    expect(m.days).toHaveLength(1);
+    // Summer: UK midnight is 23:00Z the day before.
+    const summer = historyMonthly(day(Date.parse("2026-06-30T23:00:00Z"), () => 20), 1, 1)!;
+    expect(summer.days[0].date).toBe("2026-07-01");
   });
 
-  it("is null without prices", () => {
-    expect(agileMonthly([], 1, 4, T0)).toBeNull();
+  it("is null with no complete day", () => {
+    expect(historyMonthly(day(d1, cheapNight, 10), 1, 2)).toBeNull();
+    expect(historyMonthly([], 1, 2)).toBeNull();
+  });
+});
+
+describe("nextDayPending", () => {
+  it("is true while published prices end on today's UK date", () => {
+    const now = Date.parse("2026-12-14T10:00:00Z");
+    expect(nextDayPending(Date.parse("2026-12-14T23:00:00Z"), now)).toBe(true);
+    expect(nextDayPending(Date.parse("2026-12-15T23:00:00Z"), now)).toBe(false);
+    // Summer: 23:00 UK is 22:00Z.
+    expect(nextDayPending(Date.parse("2026-07-01T22:00:00Z"), Date.parse("2026-07-01T09:00:00Z"))).toBe(true);
+  });
+});
+
+describe("limitedKw", () => {
+  it("caps the GPUs only; the host is unchanged", () => {
+    expect(limitedKw(job, 70)).toBeCloseTo((900 * 0.7 + 100) / 1000);
+    expect(limitedKw(job, 100)).toBe(totalKw(job));
   });
 });
 
@@ -127,12 +178,12 @@ describe("fmtPounds", () => {
 
 describe("calculator form", () => {
   it("round-trips through the URL", () => {
-    const f = { ...DEFAULT_FORM, gpu: "rtx5090", count: 2, watts: 400, tariff: "fixed" as const, fixedP: 24.5, hoursPerDay: 6 };
+    const f = { ...DEFAULT_FORM, gpu: "rtx5090", count: 2, watts: 400, tariff: "fixed" as const, fixedP: 24.5, hoursPerDay: 6, limitPct: 70 };
     expect(formFromQuery(new URLSearchParams(queryFromForm(f)))).toEqual(f);
   });
 
   it("falls back to defaults on junk", () => {
-    const f = formFromQuery(new URLSearchParams("gpu=<script>&n=-3&h=abc&region=99&tariff=x&w=0&p=-1"));
+    const f = formFromQuery(new URLSearchParams("gpu=<script>&n=-3&h=abc&region=99&tariff=x&w=0&p=-1&limit=150"));
     expect(f).toEqual(DEFAULT_FORM);
   });
 
@@ -144,5 +195,6 @@ describe("calculator form", () => {
     expect(formError(DEFAULT_FORM)).toBeNull();
     expect(formError({ ...DEFAULT_FORM, hours: 10, within: 4 })).toMatch(/Deadline/);
     expect(formError({ ...DEFAULT_FORM, tariff: "fixed", fixedP: null })).toMatch(/p\/kWh/);
+    expect(formError({ ...DEFAULT_FORM, limitPct: 5 })).toMatch(/Power limit/);
   });
 });

@@ -25,23 +25,34 @@ type Rate = { valid_from: string; valid_to: string; value_inc_vat: number | null
 
 const iso = (s: string) => new Date(s).toISOString().replace(/\.\d{3}Z$/, "Z");
 
+/** The current Agile import product and the region's tariff code. */
+async function agileTariff(region: number): Promise<{ product: string; tariff: string }> {
+  const products = (await getJson(`${BASE}/products/?brand=OCTOPUS_ENERGY&is_business=false`)) as { results?: Product[] };
+  const agile = (products.results ?? [])
+    .filter((p) => p.code.startsWith("AGILE-") && p.direction === "IMPORT" && !p.available_to)
+    .sort((a, b) => (b.available_from ?? "").localeCompare(a.available_from ?? ""))[0];
+  if (!agile) throw new Error("no current Agile product");
+  return { product: agile.code, tariff: `E-1R-${agile.code}-${LETTERS[region]}` };
+}
+
+async function unitRates(product: string, tariff: string, from: string, to?: string) {
+  const range = `period_from=${from}${to ? `&period_to=${to}` : ""}`;
+  const rates = (await getJson(
+    `${BASE}/products/${product}/electricity-tariffs/${tariff}/standard-unit-rates/?${range}&page_size=1500`,
+  )) as { results?: Rate[] };
+  return (rates.results ?? [])
+    .filter((r) => r.value_inc_vat != null)
+    .map((r) => ({ from: iso(r.valid_from), to: iso(r.valid_to), price: Number(r.value_inc_vat) }))
+    .sort((a, b) => a.from.localeCompare(b.from));
+}
+
+const halfHour = (ms: number) => new Date(Math.floor(ms / 1_800_000) * 1_800_000).toISOString().slice(0, 16) + "Z";
+
 export async function loadPrices(region: number): Promise<PricesResponse | null> {
   "use cache";
   try {
-    const products = (await getJson(`${BASE}/products/?brand=OCTOPUS_ENERGY&is_business=false`)) as { results?: Product[] };
-    const agile = (products.results ?? [])
-      .filter((p) => p.code.startsWith("AGILE-") && p.direction === "IMPORT" && !p.available_to)
-      .sort((a, b) => (b.available_from ?? "").localeCompare(a.available_from ?? ""))[0];
-    if (!agile) throw new Error("no current Agile product");
-    const tariff = `E-1R-${agile.code}-${LETTERS[region]}`;
-    const from = new Date(Math.floor(Date.now() / 1_800_000) * 1_800_000).toISOString().slice(0, 16) + "Z";
-    const rates = (await getJson(
-      `${BASE}/products/${agile.code}/electricity-tariffs/${tariff}/standard-unit-rates/?period_from=${from}&page_size=1500`,
-    )) as { results?: Rate[] };
-    const slots = (rates.results ?? [])
-      .filter((r) => r.value_inc_vat != null)
-      .map((r) => ({ from: iso(r.valid_from), to: iso(r.valid_to), price: Number(r.value_inc_vat) }))
-      .sort((a, b) => a.from.localeCompare(b.from));
+    const { product, tariff } = await agileTariff(region);
+    const slots = await unitRates(product, tariff, halfHour(Date.now()));
     if (slots.length === 0) throw new Error("no prices published");
     cacheLife({ stale: 300, revalidate: 1800, expire: 7200 });
     const name = REGIONS[region];
@@ -58,6 +69,41 @@ export async function loadPrices(region: number): Promise<PricesResponse | null>
   } catch (e) {
     cacheLife("seconds");
     console.warn(`prices: unavailable (${e instanceof Error ? e.message : "error"})`);
+    return null;
+  }
+}
+
+export type PriceHistory = {
+  region: string;
+  tariff: string;
+  detail: string;
+  label: string;
+  slots: { from: string; to: string; price: number }[];
+};
+
+/**
+ * The region's actual Agile unit rates for the last 31 days up to now (Octopus publishes history),
+ * enough for 30 complete UK days. Cached 6 hours; null if Octopus is unavailable.
+ */
+export async function loadPriceHistory(region: number): Promise<PriceHistory | null> {
+  "use cache";
+  try {
+    const { product, tariff } = await agileTariff(region);
+    const now = Date.now();
+    const slots = await unitRates(product, tariff, halfHour(now - 31 * 86_400_000), halfHour(now));
+    if (slots.length === 0) throw new Error("no price history");
+    cacheLife({ stale: 3600, revalidate: 6 * 3600, expire: 24 * 3600 });
+    const name = REGIONS[region];
+    return {
+      region: name,
+      tariff,
+      detail: `fetched ${new Date(now).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+      label: `Octopus Agile unit rates actually charged (${name}, tariff ${tariff}), p/kWh, excludes the standing charge.`,
+      slots,
+    };
+  } catch (e) {
+    cacheLife("seconds");
+    console.warn(`price history: unavailable (${e instanceof Error ? e.message : "error"})`);
     return null;
   }
 }
