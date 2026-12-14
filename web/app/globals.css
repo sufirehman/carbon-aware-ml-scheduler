@@ -3,7 +3,7 @@
 @import "shadcn/tailwind.css";
 
 /*
- * CAML-TC design tokens: the one place colours live (docs/PRODUCT_SPEC.md, "Design rules").
+ * CAML-TC design tokens: the one place colours live (docs/archive/PRODUCT_SPEC_V1.md, "Design rules").
  * Light theme only. shadcn/ui variables are mapped onto these tokens below.
  */
 :root {
