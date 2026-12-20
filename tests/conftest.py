@@ -7,7 +7,7 @@ import pytest
 # Test this repo's camltc, not a pip-installed copy.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from camltc.providers import FORECAST_CACHE  # noqa: E402
+from camltc.providers import FORECAST_CACHE, PORTAL_BACKOFF, PRIMARY_BACKOFF, neso_portal  # noqa: E402
 
 NOW = pd.Timestamp("2026-12-11T11:10:00Z")
 
@@ -25,8 +25,26 @@ def make_forecast(values, start=None, actual=None):
     })
 
 
+def _reset_sources():
+    FORECAST_CACHE.clear()
+    PRIMARY_BACKOFF.reset()
+    PORTAL_BACKOFF.reset()
+    neso_portal.LIMITER.reset()
+
+
 @pytest.fixture(autouse=True)
 def _clear_cache():
-    FORECAST_CACHE.clear()
+    _reset_sources()
     yield
-    FORECAST_CACHE.clear()
+    _reset_sources()
+
+
+@pytest.fixture(autouse=True)
+def _no_portal_network(monkeypatch):
+    """Tests never reach the real NESO Data Portal: it is "down" unless a test fakes it."""
+    import requests
+
+    def down(*args, **kwargs):
+        raise requests.ConnectionError("NESO Data Portal not reachable from tests")
+
+    monkeypatch.setattr(neso_portal.requests, "post", down)

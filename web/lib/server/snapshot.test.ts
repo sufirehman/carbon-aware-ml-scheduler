@@ -33,7 +33,7 @@ function neonResponse(fields: [string, number][], rows: (string | null)[][]) {
 const TEXT = 25;
 const FLOAT8 = 701;
 
-function fakeNeon() {
+function fakeNeon(provider = "neso") {
   return vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
     const { query } = JSON.parse(String(init?.body)) as { query: string };
     if (query.includes("percentile_cont")) {
@@ -45,8 +45,8 @@ function fakeNeon() {
         return [from.toISOString().replace(".000", ""), new Date(from.getTime() + 1800_000).toISOString().replace(".000", "")];
       });
       return neonResponse(
-        [["slot_from", TEXT], ["slot_to", TEXT], ["forecast", FLOAT8], ["actual", FLOAT8], ["intensity_index", TEXT], ["fetched_at", TEXT]],
-        slots.map(([from, to], i) => [from, to, String(180 - i * 10), null, "high", "2026-12-11T13:05:00Z"]),
+        [["slot_from", TEXT], ["slot_to", TEXT], ["forecast", FLOAT8], ["actual", FLOAT8], ["intensity_index", TEXT], ["fetched_at", TEXT], ["provider", TEXT]],
+        slots.map(([from, to], i) => [from, to, String(180 - i * 10), null, "high", "2026-12-11T13:05:00Z", provider]),
       );
     }
     if (query.includes("FROM generation_mix")) {
@@ -84,7 +84,7 @@ describe("loadSnapshot from Neon", () => {
     }
   });
 
-  it("reads only live fetches (provider neso), never history rows stamped 'now'", async () => {
+  it("reads only live fetches (either source), never history rows stamped 'now'", async () => {
     const fetchMock = fakeNeon();
     vi.stubGlobal("fetch", fetchMock);
     vi.stubEnv("DATABASE_URL", FAKE_URL);
@@ -92,7 +92,7 @@ describe("loadSnapshot from Neon", () => {
     const forecastQuery = fetchMock.mock.calls
       .map(([, init]) => (JSON.parse(String(init?.body)) as { query: string }).query)
       .find((q) => q.includes("FROM forecast_log"))!;
-    expect(forecastQuery.match(/provider = 'neso'/g)).toHaveLength(2); // outer query and the max() subquery
+    expect(forecastQuery.match(/provider IN \('neso', 'neso-portal'\)/g)).toHaveLength(2); // outer query and the max() subquery
   });
 
   it("returns the latest logged forecast and mix, cached for 5 minutes", async () => {
@@ -111,6 +111,8 @@ describe("loadSnapshot from Neon", () => {
     ]);
     expect(snap.current).toMatchObject({ intensity: 180, kind: "forecast" });
     expect(snap.generation_mix).toEqual({ wind: 40.5, gas: 30 });
+    expect(snap.signal).toBe("Average carbon intensity (NESO)");
+    expect(snap.detail).toBe("logged NESO forecast · fetched 13:05 UTC");
     expect(snap.region).toBe("GB (national)");
     expect(snap.band).toMatchObject({ low: -0.0702, high: 0.122, n: 2669, weeks: 8 });
     expect(snap.band?.label).toContain("short-lead error and likely understates uncertainty 24-48h ahead");
@@ -123,7 +125,7 @@ describe("loadSnapshot from Neon", () => {
     const fetchMock = vi.fn(async (u: string | URL | Request, init?: RequestInit) => {
       const { query, params } = JSON.parse(String(init?.body)) as { query: string; params: unknown[] };
       if (query.includes("FROM forecast_log") && !query.includes("percentile") && params[0] === "region:13") {
-        return neonResponse([["slot_from", TEXT], ["slot_to", TEXT], ["forecast", FLOAT8], ["actual", FLOAT8], ["intensity_index", TEXT], ["fetched_at", TEXT]], []);
+        return neonResponse([["slot_from", TEXT], ["slot_to", TEXT], ["forecast", FLOAT8], ["actual", FLOAT8], ["intensity_index", TEXT], ["fetched_at", TEXT], ["provider", TEXT]], []);
       }
       return inner(u, init);
     });
@@ -144,8 +146,30 @@ describe("loadSnapshot from Neon", () => {
     expect(snap.region).toBe("London");
     const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as { query: string; params: unknown[] });
     expect(bodies.find((b) => b.query.includes("FROM forecast_log") && !b.query.includes("percentile"))!.params).toEqual(["region:13"]);
-    expect(bodies.find((b) => b.query.includes("FROM generation_mix"))!.params).toEqual(["region:13"]);
+    expect(bodies.find((b) => b.query.includes("FROM generation_mix"))!.params).toEqual(["region:13", "2026-12-11T13:05:00Z"]);
     expect(snap.band?.label).toContain("National error profile applied");
+  });
+
+  it("only serves the mix logged with this forecast (same fetch time), never an older one", async () => {
+    const fetchMock = fakeNeon();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("DATABASE_URL", FAKE_URL);
+    await loadSnapshot();
+    const mix = fetchMock.mock.calls
+      .map(([, init]) => JSON.parse(String(init?.body)) as { query: string; params: unknown[] })
+      .find((b) => b.query.includes("FROM generation_mix"))!;
+    expect(mix.query).toContain("fetched_at = $2::timestamptz");
+    expect(mix.params).toEqual(["national", "2026-12-11T13:05:00Z"]);
+  });
+
+  it("labels a forecast logged from the NESO Data Portal", async () => {
+    vi.stubGlobal("fetch", fakeNeon("neso-portal"));
+    vi.stubEnv("DATABASE_URL", FAKE_URL);
+    const snap = await loadSnapshot();
+    expect(snap.source).toBe("live");
+    expect(snap.signal).toBe("Average carbon intensity (NESO Data Portal)");
+    expect(snap.detail).toBe("logged NESO forecast from the NESO Data Portal (Carbon Intensity API unavailable) · fetched 13:05 UTC");
+    expect(snap.slots).toHaveLength(4);
   });
 });
 

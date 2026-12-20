@@ -23,7 +23,7 @@ import {
 import type { PriceHistory } from "@/lib/server/prices";
 import { DEFAULT_HOST_WATTS, formError, formFromQuery, MAX_WITHIN, queryFromForm, type CalcForm } from "@/lib/calculator-form";
 import { REGIONS } from "@/lib/regions";
-import { useJson, type JsonState } from "@/lib/snapshot";
+import { useJson, type JsonState } from "@/lib/use-json";
 import { fmtDayTime, fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 

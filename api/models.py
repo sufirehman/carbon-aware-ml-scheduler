@@ -37,6 +37,8 @@ class ForecastLog(Base):
     provider "neso": a live 48h forecast as fetched (one row per slot per fetch). Comparing
     `forecast` against the later `actual` by lead time gives the measured forecast-error
     profile σ(h) used for whole-run confidence. Regional fetches are kept 3 days.
+    provider "neso-portal": the same, fetched from the NESO Data Portal while the Carbon
+    Intensity API was down (no generation mix; regional rows have no index).
     provider "neso-history": one row per slot from NESO's historical endpoint (its final
     forecast and, nationally, the actual), refreshed in place; lead_minutes is NULL because
     NESO does not say how far ahead that forecast was made. Feeds the heatmap and the band.

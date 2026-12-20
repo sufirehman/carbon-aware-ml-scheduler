@@ -1,6 +1,10 @@
-"""Data providers: NESO carbon intensity (GB) and Octopus Agile prices."""
+"""Data providers: NESO carbon intensity (GB; Carbon Intensity API, NESO Data Portal fallback)
+and Octopus Agile prices."""
 from .cache import FORECAST_CACHE, load_snapshot
+from . import neso_portal
 from .neso import (
+    PORTAL_BACKOFF,
+    PRIMARY_BACKOFF,
     REGIONS,
     SIGNAL_LABEL,
     ForecastUnavailable,
@@ -20,6 +24,9 @@ __all__ = [
     "PricesUnavailable",
     "align_prices",
     "FORECAST_CACHE",
+    "PORTAL_BACKOFF",
+    "PRIMARY_BACKOFF",
+    "neso_portal",
     "REGIONS",
     "SIGNAL_LABEL",
     "ForecastUnavailable",

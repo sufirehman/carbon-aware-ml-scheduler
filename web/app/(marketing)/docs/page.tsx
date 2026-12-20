@@ -24,7 +24,8 @@ export default function DocsPage() {
       <ul className="mt-4 list-disc space-y-3 pl-5 text-[16px] leading-relaxed text-ink-2">
         <li>
           The carbon signal is <strong className="text-ink">average</strong> carbon intensity from the NESO Carbon
-          Intensity API (CC BY 4.0), not marginal intensity.
+          Intensity API (CC BY 4.0), not marginal intensity. When that API is down, the same NESO forecasts come from the NESO
+          Data Portal (NESO Open Data Licence), and the grid page says so.
         </li>
         <li>Forecasts cover the next 48 hours in half-hour slots, for GB, the 14 DNO regions, or an outward postcode.</li>
         <li>Savings are always measured against running the job now, never against the worst window.</li>

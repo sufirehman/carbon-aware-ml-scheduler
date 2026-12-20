@@ -1,6 +1,7 @@
 /**
- * POST /api/cron/log-forecast. NESO and Neon are faked at the fetch level, so these tests see
- * exactly which HTTP requests the route would make, and what it would write.
+ * POST /api/cron/log-forecast. NESO (Carbon Intensity API and Data Portal) and Neon are faked at
+ * the fetch level, so these tests see exactly which HTTP requests the route would make, and what
+ * it would write.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -26,6 +27,27 @@ interface FakeOptions {
   mixDown?: boolean;
   regionsDown?: boolean;
   historyDown?: boolean;
+  /** NESO Data Portal: "up" (default), "down" (HTTP 503) or "empty" (placeholder rows only, as in Dec 2026). */
+  portal?: "up" | "down" | "empty";
+  /** Provider of the newest national live fetch (the backoff check); null for none. */
+  lastProvider?: string | null;
+}
+
+const PORTAL_NATIONAL = "0e5fde43-2de7-4fb4-833d-c7bca3b658b0";
+const PORTAL_REGIONAL = "c16b0e19-c02a-44a8-ba05-4db2c0545a2a";
+const CURRENT_SLOT = "2026-12-12T09:00:00"; // NOW's half-hour, in the portal's datetime format
+
+/** Portal records for the requested slot starts: values for the current slot + 2 ahead and the 2 before, placeholders elsewhere. */
+function portalRecords(resource: string, datetimes: string[], empty: boolean) {
+  const cur = Date.parse(`${CURRENT_SLOT}Z`);
+  return datetimes.map((dt, i) => {
+    const k = (Date.parse(`${dt}Z`) - cur) / 1800_000; // slots from now
+    const has = !empty && k >= -2 && k <= 2;
+    if (resource === PORTAL_NATIONAL) {
+      return { _id: i, datetime: dt, forecast: has ? 160 + k : null, actual: has && k < 0 ? 170 + k : null, index: has ? "moderate" : null };
+    }
+    return { _id: i, datetime: dt, London: has ? 210 + k : null, "North Scotland": has ? 5 : null, "South Wales": null };
+  });
 }
 
 const fmt = (d: Date) => d.toISOString().slice(0, 16) + "Z";
@@ -53,6 +75,11 @@ function fakeServices(opts: FakeOptions = {}) {
   const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, init });
+    if (url.startsWith("https://api.neso.energy/")) {
+      if (opts.portal === "down") return new Response("<html>Cloudflare</html>", { status: 503 });
+      const body = JSON.parse(String(init?.body)) as { resource_id: string; filters: { datetime: string[] } };
+      return json({ success: true, result: { records: portalRecords(body.resource_id, body.filters.datetime, opts.portal === "empty") } });
+    }
     if (url.includes("carbonintensity.org.uk/regional/intensity/")) {
       if (url.endsWith("/fw48h")) {
         if (opts.regionsDown) return json({ error: "down" }, 503);
@@ -86,6 +113,10 @@ function fakeServices(opts: FakeOptions = {}) {
     const { query, params } = JSON.parse(String(init?.body)) as { query: string; params: unknown[] };
     queries.push({ query, params });
     if (query.includes("max(fetched_at)")) return neon(["last"], [[opts.recent ?? null]]);
+    if (query.startsWith("SELECT provider FROM forecast_log")) {
+      const last = opts.lastProvider === undefined ? "neso" : opts.lastProvider;
+      return neon(["provider"], last ? [[last]] : []);
+    }
     if (query.startsWith("INSERT INTO forecast_log")) return neon(["id"], params.map((_, i) => [String(i)]).slice(0, params.length / 9));
     if (query.startsWith("INSERT INTO generation_mix")) return neon(["id"], params.map((_, i) => [String(i)]).slice(0, params.length / 5));
     if (query.startsWith("DELETE FROM forecast_log")) return neon(["id"], [["1"], ["2"]]);
@@ -150,6 +181,7 @@ describe("logging", () => {
     expect(await res.json()).toEqual({
       status: "logged",
       fetched_at: "2026-12-12T09:10:00Z",
+      source: "neso",
       slots: 3,
       inserted: 3,
       mix_inserted: 2,
@@ -210,14 +242,14 @@ describe("logging", () => {
     const { queries } = fakeServices();
     await authed();
     const del = queries.find((q) => q.query.startsWith("DELETE FROM forecast_log"))!;
-    expect(del.query).toContain("provider = 'neso' AND region <> 'national'");
+    expect(del.query).toContain("provider IN ('neso', 'neso-portal') AND region <> 'national'");
     expect(del.params).toEqual(["2026-12-09T09:10:00.000Z"]);
   });
 
-  it("the recent-fetch check ignores history rows", async () => {
+  it("the recent-fetch check counts both live sources and ignores history rows", async () => {
     const { queries } = fakeServices();
     await authed();
-    expect(queries.find((q) => q.query.includes("max(fetched_at)"))!.query).toContain("provider = 'neso' AND region = $1");
+    expect(queries.find((q) => q.query.includes("max(fetched_at)"))!.query).toContain("provider IN ('neso', 'neso-portal') AND region = $1");
   });
 
   it("regional and history failures are reported but never block the national forecast", async () => {
@@ -257,10 +289,12 @@ describe("logging", () => {
     expect(queries.some((q) => q.query.includes("max(fetched_at)"))).toBe(false);
   });
 
-  it("writes nothing and returns 502 when NESO is down", async () => {
-    const { queries } = fakeServices({ nesoDown: true });
+  it("writes nothing and returns 502 when the API and the portal are both down", async () => {
+    const { queries } = fakeServices({ nesoDown: true, portal: "down" });
     const res = await authed();
     expect(res.status).toBe(502);
+    const body = await res.json();
+    expect(body.error).toMatch(/Carbon Intensity API unavailable: HTTP 503; NESO Data Portal unavailable: HTTP 503/);
     expect(queries.some((q) => q.query.startsWith("INSERT"))).toBe(false);
   }, 15_000);
 
@@ -302,8 +336,8 @@ describe("responds before logging (cron-job.org times out at 30 s)", () => {
     for (const step of ["guard", "national", "mix", "regional", "history", "prune"]) {
       expect(lines.some((l) => new RegExp(`^log-forecast step=${step} ms=\\d+ `).test(l)), step).toBe(true);
     }
-    expect(lines.find((l) => l.includes("step=national"))).toMatch(/ok \(3 slots, 3 inserted\)/);
-    expect(lines.at(-1)).toMatch(/^log-forecast done status=logged total_ms=\d+$/);
+    expect(lines.find((l) => l.includes("step=national"))).toMatch(/ok \(source=neso, 3 slots, 3 inserted\)$/);
+    expect(lines.at(-1)).toMatch(/^log-forecast done status=logged source=neso total_ms=\d+$/);
   });
 
   it("keeps the 20-minute guard in the background run", async () => {
@@ -316,12 +350,12 @@ describe("responds before logging (cron-job.org times out at 30 s)", () => {
   });
 
   it("a failure after the response is logged, never thrown", async () => {
-    const { queries } = fakeServices({ nesoDown: true });
+    const { queries } = fakeServices({ nesoDown: true, portal: "down" });
     await scheduled();
     await expect(Promise.resolve(background[0]())).resolves.toBeDefined();
     expect(queries.some((q) => q.query.startsWith("INSERT"))).toBe(false);
     expect(logLines().some((l) => /step=national ms=\d+ failed \(NesoUnavailable\)/.test(l))).toBe(true);
-    expect(logLines().at(-1)).toMatch(/done status=failed reason=neso/);
+    expect(logLines().at(-1)).toMatch(/done status=failed reason=neso total_ms=\d+ error="Carbon Intensity API unavailable: HTTP 503; NESO Data Portal unavailable: HTTP 503"/);
   }, 15_000);
 
   it("never logs the database URL", async () => {
@@ -331,4 +365,106 @@ describe("responds before logging (cron-job.org times out at 30 s)", () => {
     const all = [...logLines(), ...(console.error as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0]))];
     expect(all.some((l) => l.includes("pass@") || l.includes("neon.tech"))).toBe(false);
   });
+});
+
+describe("fallback to the NESO Data Portal", () => {
+  const apiCalls = (calls: Call[]) => calls.filter((c) => c.url.includes("carbonintensity.org.uk"));
+  const portalCalls = (calls: Call[]) => calls.filter((c) => c.url.startsWith("https://api.neso.energy/"));
+  const logLines = () => (console.log as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0]));
+
+  it("logs the portal forecast as provider neso-portal when the API is down", async () => {
+    const { queries, calls } = fakeServices({ nesoDown: true });
+    const res = await authed();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      status: "logged",
+      source: "neso-portal",
+      primary_error: "Carbon Intensity API unavailable: HTTP 503",
+      slots: 3, // current slot + 2 ahead; placeholder rows dropped
+      inserted: 3,
+      mix_inserted: 0,
+      mix_error: expect.stringMatching(/^skipped: .*publishes no generation mix/),
+      regions: 2, // London and North Scotland; South Wales has no forecast
+      regional_mix_inserted: 0,
+      history_written: 6, // 2 past slots each: national, London, North Scotland
+    });
+
+    const national = queries.find((q) => q.query.startsWith("INSERT INTO forecast_log") && q.params[1] === "national" && q.params[0] === "neso-portal")!;
+    expect(national.query).toContain("ON CONFLICT (region, fetched_at, slot_from) DO NOTHING");
+    const rows = [0, 1, 2].map((i) => national.params.slice(i * 9, i * 9 + 9));
+    expect(rows[0]).toEqual(["neso-portal", "national", "2026-12-12T09:10:00.000Z", "2026-12-12T09:00:00.000Z", "2026-12-12T09:30:00.000Z", "0", "160", null, "moderate"]);
+    expect(rows.map((r) => r[5])).toEqual(["0", "20", "50"]);
+
+    const regional = queries.find((q) => q.query.startsWith("INSERT INTO forecast_log") && q.params[0] === "neso-portal" && q.params[1] !== "national")!;
+    const regionalRows = Array.from({ length: regional.params.length / 9 }, (_, i) => regional.params.slice(i * 9, i * 9 + 9));
+    expect(regionalRows.map((r) => r[1])).toEqual(["region:1", "region:1", "region:1", "region:13", "region:13", "region:13"]);
+    // No regional actuals or index on the portal.
+    expect(regionalRows[3]).toEqual(["neso-portal", "region:13", "2026-12-12T09:10:00.000Z", "2026-12-12T09:00:00.000Z", "2026-12-12T09:30:00.000Z", "0", "210", null, null]);
+    expect(queries.some((q) => q.params?.includes("region:7"))).toBe(false); // South Wales: nothing published
+
+    // History from the same responses: national with actuals, upserted as neso-history.
+    const history = queries.filter((q) => q.query.includes("ON CONFLICT (region, slot_from) WHERE provider = 'neso-history'"));
+    const natHist = history.find((h) => h.params[1] === "national")!;
+    expect(natHist.params.slice(0, 9)).toEqual(["neso-history", "national", "2026-12-12T09:10:00.000Z", "2026-12-12T08:00:00.000Z", "2026-12-12T08:30:00.000Z", null, "158", "168", "moderate"]);
+    expect(natHist.params.length).toBe(2 * 9);
+
+    expect(apiCalls(calls).map((c) => c.url)).toEqual(Array(3).fill("https://api.carbonintensity.org.uk/intensity/2026-12-12T09:10Z/fw48h")); // national only, no mix/regional/history
+    expect(queries.some((q) => q.query.startsWith("INSERT INTO generation_mix"))).toBe(false);
+  }, 15_000);
+
+  it("makes exactly two datastore requests, national then regional, for the last 24h and next 48h", async () => {
+    const { calls } = fakeServices({ nesoDown: true });
+    await authed();
+    const portal = portalCalls(calls);
+    expect(portal).toHaveLength(2);
+    const bodies = portal.map((c) => JSON.parse(String(c.init?.body)));
+    expect(bodies.map((b) => b.resource_id)).toEqual([PORTAL_NATIONAL, PORTAL_REGIONAL]);
+    for (const [i, c] of portal.entries()) {
+      expect(c.url).toBe("https://api.neso.energy/api/3/action/datastore_search");
+      expect(c.init?.method).toBe("POST");
+      expect(c.init?.cache).toBe("no-store");
+      const dts: string[] = bodies[i].filters.datetime;
+      expect(dts).toHaveLength(145);
+      expect(dts[0]).toBe("2026-12-11T09:00:00"); // 24h before the current slot
+      expect(dts[48]).toBe(CURRENT_SLOT);
+      expect(dts.at(-1)).toBe("2026-12-14T09:00:00"); // 48h ahead
+    }
+  }, 15_000);
+
+  it("rejects placeholder rows: no current forecast on the portal is a failure, nothing written", async () => {
+    const { queries } = fakeServices({ nesoDown: true, portal: "empty" });
+    const res = await authed();
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toMatch(/NESO Data Portal has no national forecast for the current half-hour/);
+    expect(queries.some((q) => q.query.startsWith("INSERT"))).toBe(false);
+  }, 15_000);
+
+  it("backs off: after a portal run the API gets one attempt, then the portal is used", async () => {
+    const { calls } = fakeServices({ nesoDown: true, lastProvider: "neso-portal" });
+    const res = await authed();
+    expect(await res.json()).toMatchObject({ status: "logged", source: "neso-portal" });
+    expect(apiCalls(calls)).toHaveLength(1);
+    expect(logLines().some((l) => /step=national .*source=neso-portal.*backoff: 1 attempt/.test(l))).toBe(true);
+  }, 15_000);
+
+  it("goes back to the API as soon as it answers, with all its secondary calls", async () => {
+    const { calls } = fakeServices({ lastProvider: "neso-portal" });
+    const res = await authed();
+    expect(await res.json()).toMatchObject({ status: "logged", source: "neso", mix_inserted: 2, regions: 1 });
+    expect(portalCalls(calls)).toHaveLength(0);
+    expect(apiCalls(calls).length).toBe(5); // national, mix, regional, 2 history
+  });
+
+  it("names the source in the Vercel log lines", async () => {
+    fakeServices({ nesoDown: true });
+    await scheduled();
+    await background[0]();
+    const lines = logLines();
+    expect(lines.find((l) => l.includes("step=national"))).toMatch(
+      /ok \(source=neso-portal, 3 slots, 3 inserted\) after Carbon Intensity API failed: Carbon Intensity API unavailable: HTTP 503$/,
+    );
+    expect(lines.some((l) => /step=mix ms=0 skipped \(Carbon Intensity API down\)/.test(l))).toBe(true);
+    expect(lines.some((l) => /step=regional ms=\d+ ok \(source=neso-portal, 2 regions, 6 rows\)/.test(l))).toBe(true);
+    expect(lines.at(-1)).toMatch(/^log-forecast done status=logged source=neso-portal total_ms=\d+$/);
+  }, 15_000);
 });

@@ -6,10 +6,14 @@ import type { ErrorBand, GridResponse, Slot } from "@/lib/api";
 import { cleanestWindows, futureSlots, isoSeconds, slotValue } from "@/lib/grid-math";
 import { NATIONAL_NAME, regionName } from "@/lib/regions";
 import { sqlFor, UTC } from "./db";
+import { LIVE_PROVIDERS_SQL, PORTAL_PROVIDER } from "./forecast-log";
+import { PORTAL_LABEL } from "./neso-portal";
 // One real snapshot (captured by the forecast logger), bundled into the server build.
 import bundledFallback from "@/public/snapshot-fallback.json";
 
 const SIGNAL = "Average carbon intensity (NESO)";
+/** When the Carbon Intensity API was down and the logger fell back to the portal. */
+const PORTAL_SIGNAL = `Average carbon intensity (${PORTAL_LABEL})`;
 const BAND_WEEKS = 8;
 /** Same wording as camltc.grid.BAND_LABEL. */
 const bandLabel = (n: number, regional: boolean) =>
@@ -27,11 +31,13 @@ interface ForecastRow {
   actual: number | null;
   intensity_index: string | null;
   fetched_at: string;
+  provider: string;
 }
 
 type Meta = Pick<GridResponse, "source" | "detail" | "fetched_at" | "generation_mix"> & {
   region: string;
   band?: ErrorBand | null;
+  signal?: string;
 };
 
 /** Timestamps are never shifted: only slots that have not ended yet are kept. */
@@ -51,14 +57,15 @@ function summarise(slots: Slot[], now: number, meta: Meta): GridResponse {
   };
 }
 
-/** Latest generation mix for the region (the loggers log it with each forecast). */
-async function latestMix(sql: NeonQueryFunction<false, false>, key: string): Promise<Record<string, number> | null> {
+/**
+ * The generation mix logged with this forecast (same fetch time), or null. An older mix is never
+ * shown: the page labels the mix with the forecast's fetch time. The portal publishes no mix.
+ */
+async function latestMix(sql: NeonQueryFunction<false, false>, key: string, fetchedAt: string): Promise<Record<string, number> | null> {
   try {
     const rows = (await sql.query(
-      `SELECT fuel, percent FROM generation_mix
-       WHERE region = $1
-         AND fetched_at = (SELECT max(fetched_at) FROM generation_mix WHERE region = $1)`,
-      [key],
+      `SELECT fuel, percent FROM generation_mix WHERE region = $1 AND fetched_at = $2::timestamptz`,
+      [key, fetchedAt],
     )) as { fuel: string; percent: number }[];
     return rows.length ? Object.fromEntries(rows.map((r) => [r.fuel, r.percent])) : null;
   } catch {
@@ -87,21 +94,25 @@ async function errorBand(sql: NeonQueryFunction<false, false>, regional: boolean
   }
 }
 
-/** Latest fw48h forecast for the region from forecast_log (logged every 30 min). */
+/**
+ * Latest 48h forecast for the region from forecast_log (logged every 30 min), from either source:
+ * the Carbon Intensity API ("neso") or, when it was down, the NESO Data Portal ("neso-portal").
+ */
 async function fromDatabase(url: string, now: number, region: number | null): Promise<GridResponse | null> {
   const sql = sqlFor(url);
   const key = regionKey(region);
   const rows = (await sql.query(
     `SELECT ${UTC("slot_from")} AS slot_from, ${UTC("slot_to")} AS slot_to,
-            forecast, actual, intensity_index, ${UTC("fetched_at")} AS fetched_at
+            forecast, actual, intensity_index, ${UTC("fetched_at")} AS fetched_at, provider
      FROM forecast_log
-     WHERE provider = 'neso' AND region = $1
-       AND fetched_at = (SELECT max(fetched_at) FROM forecast_log WHERE provider = 'neso' AND region = $1)
+     WHERE ${LIVE_PROVIDERS_SQL} AND region = $1
+       AND fetched_at = (SELECT max(fetched_at) FROM forecast_log WHERE ${LIVE_PROVIDERS_SQL} AND region = $1)
      ORDER BY slot_from`,
     [key],
   )) as ForecastRow[];
   if (rows.length === 0) return null;
   const fetchedAt = rows[0].fetched_at;
+  const portal = rows[0].provider === PORTAL_PROVIDER;
   const slots: Slot[] = rows.map((r) => ({
     from: r.slot_from,
     to: r.slot_to,
@@ -109,12 +120,15 @@ async function fromDatabase(url: string, now: number, region: number | null): Pr
     actual: r.actual,
     index: r.intensity_index,
   }));
-  const [mix, band] = await Promise.all([latestMix(sql, key), errorBand(sql, region != null)]);
+  const [mix, band] = await Promise.all([latestMix(sql, key, fetchedAt), errorBand(sql, region != null)]);
   return summarise(slots, now, {
     region: regionName(region),
     source: "live",
     fetched_at: fetchedAt,
-    detail: `logged NESO forecast · fetched ${fetchedAt.slice(11, 16)} UTC`,
+    ...(portal ? { signal: PORTAL_SIGNAL } : {}),
+    detail: portal
+      ? `logged NESO forecast from the ${PORTAL_LABEL} (Carbon Intensity API unavailable) · fetched ${fetchedAt.slice(11, 16)} UTC`
+      : `logged NESO forecast · fetched ${fetchedAt.slice(11, 16)} UTC`,
     generation_mix: mix,
     band,
   });

@@ -62,7 +62,7 @@ export function MarketingFooter() {
         </nav>
         <div className="flex flex-col gap-2 md:flex-row md:justify-between">
           <span>CAML-TC · Sufiyan Ul Rehman · MIT licence</span>
-          <span>Prices: Octopus Energy Agile · Grid data: NESO Carbon Intensity API (CC BY 4.0) · average intensity, not marginal</span>
+          <span>Prices: Octopus Energy Agile · Grid data: NESO Carbon Intensity API (CC BY 4.0), NESO Data Portal when it is down (NESO Open Data Licence) · average intensity, not marginal</span>
         </div>
       </div>
     </footer>

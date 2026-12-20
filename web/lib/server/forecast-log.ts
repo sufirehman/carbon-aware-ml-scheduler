@@ -3,7 +3,12 @@ import "server-only";
 /**
  * Forecast logging for POST /api/cron/log-forecast: the same job as jobs/forecast_logger.py
  * (which still runs from GitHub Actions as a backup), writing the same tables with the same rules:
- *   - only live NESO data is logged; if NESO fails, nothing is written
+ *   - only live NESO data is logged. Source order: the Carbon Intensity API (provider "neso"),
+ *     then, if it fails, the NESO Data Portal (provider "neso-portal", see neso-portal.ts). If both
+ *     fail, nothing is written (the bundled fallback is never logged)
+ *   - backoff: if the newest national fetch came from the portal (the API was down last run),
+ *     the API gets one attempt and no retries, and a failure skips its other calls (mix, regions,
+ *     history): one probe per run while it is down, and back to normal as soon as it answers
  *   - fetched_at is floored to the minute; lead_minutes = slot start - fetched_at, floored at 0
  *   - re-runs for the same fetched_at are no-ops (ON CONFLICT DO NOTHING)
  *   - the generation mix is secondary: if it fails, the forecast is still logged
@@ -14,6 +19,7 @@ import "server-only";
  *     and pruning of regional fetches older than REGIONAL_RETENTION_DAYS
  */
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
+import { fetchPortalNational, fetchPortalRegional, PORTAL_GAP_MS, PORTAL_LABEL } from "./neso-portal";
 
 export const NESO_BASE = "https://api.carbonintensity.org.uk";
 export const REGION = "national";
@@ -21,6 +27,11 @@ export const RECENT_MINUTES = 20;
 export const HISTORY_TOPUP_HOURS = 24;
 export const REGIONAL_RETENTION_DAYS = 3;
 export const HISTORY_PROVIDER = "neso-history";
+export const PRIMARY_PROVIDER = "neso";
+export const PORTAL_PROVIDER = "neso-portal";
+export type LiveProvider = typeof PRIMARY_PROVIDER | typeof PORTAL_PROVIDER;
+/** SQL filter for live forecast fetches from either source (history rows excluded). */
+export const LIVE_PROVIDERS_SQL = `provider IN ('${PRIMARY_PROVIDER}', '${PORTAL_PROVIDER}')`;
 /** NESO's 14 DNO regions (ids 15-18 in its responses are country aggregates). */
 export const REGION_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 export const regionKey = (id: number | null) => (id === null ? REGION : `region:${id}`);
@@ -54,6 +65,10 @@ export type LogResult =
   | {
       status: "logged";
       fetched_at: string;
+      /** Where the national forecast came from: "neso" (Carbon Intensity API) or "neso-portal". */
+      source: LiveProvider;
+      /** Why the Carbon Intensity API was not used (only when source is "neso-portal"). */
+      primary_error?: string;
       slots: number;
       inserted: number;
       mix_inserted: number;
@@ -106,8 +121,8 @@ const toSlot = (from: string, to: string, i: NesoSlot["intensity"], withActual =
   index: i.index ?? null,
 });
 
-export async function fetchForecast(fetchedAt: Date): Promise<ForecastSlot[]> {
-  const payload = (await getJson(`${NESO_BASE}/intensity/${nesoMinute(fetchedAt)}/fw48h`)) as { data?: NesoSlot[] };
+export async function fetchForecast(fetchedAt: Date, retries = RETRIES): Promise<ForecastSlot[]> {
+  const payload = (await getJson(`${NESO_BASE}/intensity/${nesoMinute(fetchedAt)}/fw48h`, retries)) as { data?: NesoSlot[] };
   const slots = (payload.data ?? []).map((d) => toSlot(d.from, d.to, d.intensity));
   if (slots.length === 0) throw new NesoUnavailable("Carbon Intensity API returned no slots");
   return slots;
@@ -178,25 +193,31 @@ function values(rows: unknown[][]): { text: string; params: unknown[] } {
 }
 
 async function recentFetch(sql: Sql, fetchedAt: Date): Promise<string | null> {
-  // provider = 'neso': history top-ups also write region 'national' rows stamped "now".
+  // Live providers only: history top-ups also write region 'national' rows stamped "now".
   const rows = (await sql.query(
     `SELECT to_char(max(fetched_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last
      FROM forecast_log
-     WHERE provider = 'neso' AND region = $1 AND fetched_at > $2::timestamptz - make_interval(mins => $3)`,
+     WHERE ${LIVE_PROVIDERS_SQL} AND region = $1 AND fetched_at > $2::timestamptz - make_interval(mins => $3)`,
     [REGION, fetchedAt.toISOString(), RECENT_MINUTES],
   )) as { last: string | null }[];
   return rows[0]?.last ?? null;
 }
 
-async function insertForecast(sql: Sql, slots: ForecastSlot[], fetchedAt: Date, region = REGION): Promise<number> {
-  return insertForecastRows(sql, slots.map((s) => ({ region, s })), fetchedAt);
+/** Which source the newest national live fetch came from, or null with none logged. */
+async function lastSource(sql: Sql): Promise<LiveProvider | null> {
+  const rows = (await sql.query(
+    `SELECT provider FROM forecast_log WHERE ${LIVE_PROVIDERS_SQL} AND region = $1 ORDER BY fetched_at DESC LIMIT 1`,
+    [REGION],
+  )) as { provider: LiveProvider }[];
+  return rows[0]?.provider ?? null;
 }
 
-async function insertForecastRows(sql: Sql, rows: { region: string; s: ForecastSlot }[], fetchedAt: Date): Promise<number> {
+async function insertForecastRows(sql: Sql, rows: { region: string; s: ForecastSlot }[], fetchedAt: Date,
+  provider: LiveProvider = PRIMARY_PROVIDER): Promise<number> {
   if (rows.length === 0) return 0;
   const at = fetchedAt.toISOString();
   const { text, params } = values(
-    rows.map(({ region, s }) => ["neso", region, at, s.from, s.to, leadMinutes(s.from, fetchedAt), s.forecast, s.actual, s.index]),
+    rows.map(({ region, s }) => [provider, region, at, s.from, s.to, leadMinutes(s.from, fetchedAt), s.forecast, s.actual, s.index]),
   );
   const out = await sql.query(
     `INSERT INTO forecast_log
@@ -251,7 +272,7 @@ async function upsertHistory(sql: Sql, rows: { region: string; s: ForecastSlot }
 async function pruneRegional(sql: Sql, fetchedAt: Date): Promise<{ forecast: number; mix: number }> {
   const cutoff = new Date(fetchedAt.getTime() - REGIONAL_RETENTION_DAYS * 86_400_000).toISOString();
   const f = await sql.query(
-    `DELETE FROM forecast_log WHERE provider = 'neso' AND region <> 'national' AND fetched_at < $1 RETURNING id`,
+    `DELETE FROM forecast_log WHERE ${LIVE_PROVIDERS_SQL} AND region <> 'national' AND fetched_at < $1 RETURNING id`,
     [cutoff],
   );
   const m = await sql.query(`DELETE FROM generation_mix WHERE region <> 'national' AND fetched_at < $1 RETURNING id`, [cutoff]);
@@ -288,8 +309,11 @@ async function step<T>(name: StepName, timings: Partial<Record<StepName, number>
 
 /**
  * One logging run, in two steps. Step 1 (must succeed): the 20-minute guard, then the national
- * forecast. Step 2 (only after step 1; each part fails on its own): national mix, the 14 regions,
- * the 24h history top-up, then pruning old regional rows. `force` skips the guard (manual runs).
+ * forecast: from the Carbon Intensity API, or from the NESO Data Portal if the API fails.
+ * Step 2 (only after step 1; each part fails on its own): with the API, the national mix, the 14
+ * regions and the 24h history top-up, all from the API; with the portal, the 14 regions and the
+ * history top-up from the portal (it publishes no mix), and no further API calls. Then pruning
+ * old regional rows. `force` skips the guard (manual runs).
  */
 export async function logForecast(databaseUrl: string, opts: LogOptions = {}): Promise<LogResult> {
   // no-store: never let Next's fetch cache serve or store a query (see snapshot.test.ts).
@@ -311,55 +335,109 @@ export async function logForecast(databaseUrl: string, opts: LogOptions = {}): P
     }
   }
 
-  // Step 1: national. Throws NesoUnavailable (nothing written) or a database error.
-  const { slots, inserted } = await step(
+  // Step 1: national. Throws NesoUnavailable (both sources failed, nothing written) or a database error.
+  const national = await step(
     "national",
     timings,
     onStep,
-    async () => {
-      const list = await fetchForecast(fetchedAt);
-      return { slots: list, inserted: await insertForecast(sql, list, fetchedAt) };
+    async (): Promise<NationalResult> => {
+      // Backoff: the API was down last run, so give it one attempt, no retries.
+      const backoff = (await lastSource(sql)) === PORTAL_PROVIDER;
+      let primaryError: string;
+      try {
+        const list = await fetchForecast(fetchedAt, backoff ? 0 : RETRIES);
+        const inserted = await insertForecastRows(sql, list.map((s) => ({ region: REGION, s })), fetchedAt);
+        return { source: PRIMARY_PROVIDER, slots: list, inserted, backoff };
+      } catch (e) {
+        if (!(e instanceof NesoUnavailable)) throw e; // database error
+        primaryError = e.message;
+      }
+      let portal: Awaited<ReturnType<typeof fetchPortalNational>>;
+      try {
+        portal = await fetchPortalNational(fetchedAt);
+      } catch (e) {
+        throw new NesoUnavailable(`${primaryError}; ${message(e)}`);
+      }
+      const inserted = await insertForecastRows(sql, portal.forecast.map((s) => ({ region: REGION, s })), fetchedAt, PORTAL_PROVIDER);
+      return { source: PORTAL_PROVIDER, slots: portal.forecast, inserted, backoff, primaryError, history: portal.history };
     },
-    (v) => `ok (${v.slots.length} slots, ${v.inserted} inserted)`,
+    (v) =>
+      `ok (source=${v.source}, ${v.slots.length} slots, ${v.inserted} inserted)` +
+      (v.primaryError ? ` after Carbon Intensity API failed${v.backoff ? " (backoff: 1 attempt)" : ""}: ${v.primaryError}` : ""),
   );
 
-  // Step 2: secondary, in parallel; each part fails on its own without undoing step 1.
+  // Step 2: secondary; each part fails on its own without undoing step 1.
   const t2 = performance.now();
   const historyStart = new Date(Math.floor((fetchedAt.getTime() - HISTORY_TOPUP_HOURS * 3_600_000) / 1_800_000) * 1_800_000);
-  const [mix, regions, history] = await Promise.allSettled([
-    step("mix", timings, onStep, () => fetchGenerationMix(SECONDARY_RETRIES).then((m) => insertMix(sql, m, fetchedAt)), (n) => `ok (${n} rows)`),
-    step(
-      "regional",
-      timings,
-      onStep,
-      () =>
-        fetchAllRegions(fetchedAt, SECONDARY_RETRIES).then(async ({ slots: bySlot, mixes }) => ({
-          regions: bySlot.size,
-          inserted: await insertForecastRows(
-            sql,
-            [...bySlot].flatMap(([id, list]) => list.map((s) => ({ region: regionKey(id), s }))),
-            fetchedAt,
-          ),
-          mixInserted: await insertMixRows(sql, [...mixes].map(([id, m]) => ({ region: regionKey(id), mix: m })), fetchedAt),
-        })),
-      (v) => `ok (${v.regions} regions, ${v.inserted} rows)`,
-    ),
-    step(
-      "history",
-      timings,
-      onStep,
-      () =>
-        Promise.allSettled([
-          fetchNationalHistory(historyStart, fetchedAt, SECONDARY_RETRIES).then((list) =>
-            upsertHistory(sql, list.map((s) => ({ region: REGION, s })), fetchedAt),
-          ),
-          fetchRegionalHistory(historyStart, fetchedAt, SECONDARY_RETRIES).then((bySlot) =>
-            upsertHistory(sql, [...bySlot].flatMap(([id, list]) => list.map((s) => ({ region: regionKey(id), s }))), fetchedAt),
-          ),
-        ]),
-      (r) => `ok (${r.filter((x) => x.status === "fulfilled").length}/2 parts)`,
-    ),
-  ]);
+  const regionalRows = (bySlot: Map<number, ForecastSlot[]>) =>
+    [...bySlot].flatMap(([id, list]) => list.map((s) => ({ region: regionKey(id), s })));
+  let mix: PromiseSettledResult<number>;
+  let regions: PromiseSettledResult<{ regions: number; inserted: number; mixInserted: number }>;
+  let history: PromiseSettledResult<PromiseSettledResult<number>[]>;
+
+  if (national.source === PRIMARY_PROVIDER) {
+    [mix, regions, history] = await Promise.allSettled([
+      step("mix", timings, onStep, () => fetchGenerationMix(SECONDARY_RETRIES).then((m) => insertMix(sql, m, fetchedAt)), (n) => `ok (${n} rows)`),
+      step(
+        "regional",
+        timings,
+        onStep,
+        () =>
+          fetchAllRegions(fetchedAt, SECONDARY_RETRIES).then(async ({ slots: bySlot, mixes }) => ({
+            regions: bySlot.size,
+            inserted: await insertForecastRows(sql, regionalRows(bySlot), fetchedAt),
+            mixInserted: await insertMixRows(sql, [...mixes].map(([id, m]) => ({ region: regionKey(id), mix: m })), fetchedAt),
+          })),
+        (v) => `ok (${v.regions} regions, ${v.inserted} rows)`,
+      ),
+      step(
+        "history",
+        timings,
+        onStep,
+        () =>
+          Promise.allSettled([
+            fetchNationalHistory(historyStart, fetchedAt, SECONDARY_RETRIES).then((list) =>
+              upsertHistory(sql, list.map((s) => ({ region: REGION, s })), fetchedAt),
+            ),
+            fetchRegionalHistory(historyStart, fetchedAt, SECONDARY_RETRIES).then((bySlot) => upsertHistory(sql, regionalRows(bySlot), fetchedAt)),
+          ]),
+        (r) => `ok (${r.filter((x) => x.status === "fulfilled").length}/2 parts)`,
+      ),
+    ]);
+  } else {
+    // Portal mode: no more Carbon Intensity API calls this run. One more datastore request
+    // (regional), PORTAL_GAP_MS after the national one; history comes from the same two responses.
+    mix = { status: "rejected", reason: new Error(`skipped: Carbon Intensity API down and the ${PORTAL_LABEL} publishes no generation mix`) };
+    onStep?.("mix", 0, "skipped (Carbon Intensity API down)");
+    let regionalHistory: Map<number, ForecastSlot[]> | null = null;
+    [regions] = await Promise.allSettled([
+      step(
+        "regional",
+        timings,
+        onStep,
+        async () => {
+          await new Promise((r) => setTimeout(r, PORTAL_GAP_MS));
+          const portal = await fetchPortalRegional(fetchedAt);
+          regionalHistory = portal.history;
+          return { regions: portal.forecast.size, inserted: await insertForecastRows(sql, regionalRows(portal.forecast), fetchedAt, PORTAL_PROVIDER), mixInserted: 0 };
+        },
+        (v) => `ok (source=${PORTAL_PROVIDER}, ${v.regions} regions, ${v.inserted} rows)`,
+      ),
+    ]);
+    [history] = await Promise.allSettled([
+      step(
+        "history",
+        timings,
+        onStep,
+        () =>
+          Promise.allSettled([
+            upsertHistory(sql, (national.history ?? []).map((s) => ({ region: REGION, s })), fetchedAt),
+            regionalHistory ? upsertHistory(sql, regionalRows(regionalHistory), fetchedAt) : Promise.reject(new Error("regional portal fetch failed")),
+          ]),
+        (r) => `ok (source=${PORTAL_PROVIDER}, ${r.filter((x) => x.status === "fulfilled").length}/2 parts)`,
+      ),
+    ]);
+  }
   const [natHist, regHist] = history.status === "fulfilled" ? history.value : [history, history];
   const historyErrors = [natHist, regHist]
     .map((r, i) => (r.status === "rejected" ? `${i === 0 ? "national" : "regional"}: ${message(r.reason)}` : null))
@@ -376,8 +454,10 @@ export async function logForecast(databaseUrl: string, opts: LogOptions = {}): P
   return {
     status: "logged",
     fetched_at: fetchedAt.toISOString().replace(".000Z", "Z"),
-    slots: slots.length,
-    inserted,
+    source: national.source,
+    ...(national.primaryError ? { primary_error: national.primaryError } : {}),
+    slots: national.slots.length,
+    inserted: national.inserted,
     mix_inserted: mix.status === "fulfilled" ? mix.value : 0,
     ...(mix.status === "rejected" ? { mix_error: message(mix.reason) } : {}),
     regions: regions.status === "fulfilled" ? regions.value.regions : 0,
@@ -390,4 +470,15 @@ export async function logForecast(databaseUrl: string, opts: LogOptions = {}): P
     pruned,
     timings_ms: { ...timings, total: Math.round(performance.now() - started) },
   };
+}
+
+interface NationalResult {
+  source: LiveProvider;
+  slots: ForecastSlot[];
+  inserted: number;
+  /** The API had failed last run, so it got one attempt. */
+  backoff: boolean;
+  primaryError?: string;
+  /** Portal only: the last 24h from the same response, for the history top-up. */
+  history?: ForecastSlot[];
 }

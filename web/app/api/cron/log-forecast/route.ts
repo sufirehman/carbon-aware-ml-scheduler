@@ -4,7 +4,8 @@ import { logForecast, NesoUnavailable, type LogResult } from "@/lib/server/forec
 
 /**
  * POST /api/cron/log-forecast: log the live NESO 48h forecast (national, then the 14 regions,
- * mix and history top-up) to Neon. Called every 30 min by cron-job.org (30 s timeout); GitHub
+ * mix and history top-up) to Neon, from the Carbon Intensity API or, when it fails, the NESO
+ * Data Portal (see lib/server/forecast-log.ts for the order and the backoff). Called every 30 min by cron-job.org (30 s timeout); GitHub
  * Actions is the backup.
  *
  * Auth: `Authorization: Bearer <CRON_SECRET>`. With CRON_SECRET unset the endpoint refuses
@@ -12,14 +13,16 @@ import { logForecast, NesoUnavailable, type LogResult } from "@/lib/server/forec
  *
  * By default it answers 202 straight after auth and logs after the response (Next's after(),
  * i.e. Vercel's waitUntil), so a slow NESO or a cold database never times the caller out.
- * Each step's duration and outcome goes to the Vercel logs as a `log-forecast` line.
+ * Each step's duration and outcome goes to the Vercel logs as a `log-forecast` line; the national
+ * step and the final line name the source used (source=neso or source=neso-portal).
  *   ?force=1  log even if a national fetch was logged in the last 20 minutes
  *   ?wait=1   run synchronously and return the result (manual checks; may take tens of seconds)
  *
- * 202 accepted | with ?wait=1: 200 logged / 200 skipped / 502 NESO down (nothing written) /
+ * 202 accepted | with ?wait=1: 200 logged / 200 skipped / 502 both NESO sources down (nothing written) /
  * 500 database error | 401 bad secret | 503 not configured
  */
-// Covers the work done after the response too: national (worst ~26 s) + secondary (~17 s).
+// Covers the work done after the response too. Worst cases: API up but slow, national ~26 s +
+// secondary ~17 s; API down, national ~26 s + portal 10 s, then portal regional 1 s + 10 s.
 export const maxDuration = 60;
 
 function authorised(request: Request, secret: string): boolean {
@@ -39,12 +42,14 @@ async function run(databaseUrl: string, force: boolean): Promise<{ status: numbe
       force,
       onStep: (step, ms, outcome) => log(`step=${step} ms=${ms} ${outcome}`),
     });
-    log(`done status=${result.status} total_ms=${result.timings_ms.total}`);
+    const source = result.status === "logged" ? ` source=${result.source}` : "";
+    log(`done status=${result.status}${source} total_ms=${result.timings_ms.total}`);
     return { status: 200, body: result };
   } catch (e) {
     const ms = Math.round(performance.now() - t0);
     if (e instanceof NesoUnavailable) {
-      log(`done status=failed reason=neso total_ms=${ms}`);
+      // Both sources failed; the message names each source's error (no secrets in it).
+      log(`done status=failed reason=neso total_ms=${ms} error=${JSON.stringify(e.message)}`);
       return { status: 502, body: { status: "failed", error: e.message } };
     }
     // Driver errors can echo connection details: log and return only the error type.

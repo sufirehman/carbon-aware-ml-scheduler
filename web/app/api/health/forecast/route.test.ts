@@ -11,15 +11,21 @@ import { GET } from "./route";
 
 const DB_URL = "postgresql://user:pass@ep-test-000000.c-3.eu-west-2.aws.neon.tech/neondb?sslmode=require";
 
-/** Neon answers the age query with `age` (minutes), or fails. */
-function fakeNeon(age: string | null, fail = false) {
+/** Neon answers the age query with `age` (minutes) and the newest fetch's provider, or fails. */
+function fakeNeon(age: string | null, fail = false, provider: string | null = age == null ? null : "neso") {
   const queries: string[] = [];
   const fetchMock = vi.fn(async (_u: string | URL | Request, init?: RequestInit) => {
     const { query } = JSON.parse(String(init?.body)) as { query: string };
     queries.push(query);
     if (fail) throw new TypeError("fetch failed: could not reach ep-test-000000.c-3.eu-west-2.aws.neon.tech");
     return new Response(
-      JSON.stringify({ fields: [{ name: "age", dataTypeID: 23, format: "text" }], rows: [[age]], command: "SELECT", rowCount: 1, rowAsArray: true }),
+      JSON.stringify({
+        fields: [{ name: "age", dataTypeID: 23, format: "text" }, { name: "provider", dataTypeID: 25, format: "text" }],
+        rows: age == null ? [] : [[age, provider]],
+        command: "SELECT",
+        rowCount: age == null ? 0 : 1,
+        rowAsArray: true,
+      }),
       { headers: { "content-type": "application/json" } },
     );
   });
@@ -48,28 +54,36 @@ describe("GET /api/health/forecast", () => {
     fakeNeon(age);
     const res = await GET();
     expect(res.status).toBe(code);
-    expect(await res.json()).toEqual({ status, age_minutes: Number(age), max_age_minutes: 75 });
+    expect(await res.json()).toEqual({ status, age_minutes: Number(age), max_age_minutes: 75, source: "neso" });
     expect(res.headers.get("cache-control")).toBe("no-store");
   });
 
-  it("returns only the age: no forecast data", async () => {
+  it("returns only the age and source: no forecast data", async () => {
     fakeNeon("12");
-    expect(Object.keys(await (await GET()).json()).sort()).toEqual(["age_minutes", "max_age_minutes", "status"]);
+    expect(Object.keys(await (await GET()).json()).sort()).toEqual(["age_minutes", "max_age_minutes", "source", "status"]);
   });
 
-  it("counts only live national fetches, measured by the database clock", async () => {
+  it("a portal fallback fetch keeps it healthy and says so", async () => {
+    fakeNeon("20", false, "neso-portal");
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "ok", age_minutes: 20, max_age_minutes: 75, source: "neso-portal" });
+  });
+
+  it("counts only live national fetches from either source, measured by the database clock", async () => {
     const { queries } = fakeNeon("5");
     await GET();
     expect(queries).toHaveLength(1);
-    expect(queries[0]).toContain("provider = 'neso' AND region = 'national'"); // not history top-ups
-    expect(queries[0]).toContain("now() - max(fetched_at)");
+    expect(queries[0]).toContain("provider IN ('neso', 'neso-portal') AND region = 'national'"); // not history top-ups
+    expect(queries[0]).toContain("now() - fetched_at");
+    expect(queries[0]).toContain("ORDER BY fetched_at DESC LIMIT 1");
   });
 
   it("an empty log is stale", async () => {
     fakeNeon(null);
     const res = await GET();
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ status: "stale", age_minutes: null, max_age_minutes: 75 });
+    expect(await res.json()).toEqual({ status: "stale", age_minutes: null, max_age_minutes: 75, source: null });
   });
 
   it("database down or not configured: 503 with no details", async () => {
@@ -77,7 +91,7 @@ describe("GET /api/health/forecast", () => {
     const res = await GET();
     expect(res.status).toBe(503);
     const text = await res.text();
-    expect(JSON.parse(text)).toEqual({ status: "unavailable", age_minutes: null, max_age_minutes: 75 });
+    expect(JSON.parse(text)).toEqual({ status: "unavailable", age_minutes: null, max_age_minutes: 75, source: null });
     expect(text).not.toContain("neon.tech");
 
     vi.stubEnv("DATABASE_URL", "");

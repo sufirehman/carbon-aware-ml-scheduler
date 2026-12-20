@@ -2,6 +2,8 @@
 
 Each run, in order (only the national forecast is required; the rest only warn on failure):
   1. national 48h forecast                      provider "neso", region "national"
+     (if the Carbon Intensity API fails: from the NESO Data Portal, provider "neso-portal", and
+     steps 2-4 come from the portal too: no mix, regions and history from its two tables)
   2. national generation mix (NESO /generation)
   3. 48h forecast + current mix for the 14 regions, one call   region "region:1".."region:14"
   4. history top-up: the last HISTORY_TOPUP_HOURS of NESO's historical data, national (with
@@ -17,8 +19,10 @@ Actions as the backup: if a national fetch was logged in the last RECENT_MINUTES
 the two schedulers don't both log every half hour.
 
 The web app reads the latest logged forecast through GET /api/snapshot.
-Only live data is logged. If NESO is down the run fails and nothing is written:
+Only live data is logged. If both NESO sources are down the run fails and nothing is written:
 logging the bundled fallback would poison the forecast-error history.
+Backoff: if the newest national fetch came from the portal (the API was down last run), the API
+gets one attempt with no retries, so a long outage costs one probe per run.
 """
 from __future__ import annotations
 
@@ -31,12 +35,16 @@ import pandas as pd
 from sqlalchemy.engine import Engine
 
 from camltc.providers import (
+    ForecastUnavailable,
     NESOProvider,
     fetch_all_regions,
     fetch_national_history,
     fetch_regional_history,
     region_key,
 )
+from camltc.providers.neso_portal import PORTAL_LABEL, PORTAL_PROVIDER
+from camltc.providers.neso_portal import fetch_national as fetch_portal_national
+from camltc.providers.neso_portal import fetch_regional as fetch_portal_regional
 
 log = logging.getLogger("forecast_logger")
 
@@ -45,14 +53,17 @@ RECENT_MINUTES = 20
 HISTORY_TOPUP_HOURS = 24
 REGIONAL_RETENTION_DAYS = 3
 HISTORY_PROVIDER = "neso-history"
+PRIMARY_PROVIDER = "neso"
+LIVE_PROVIDERS = (PRIMARY_PROVIDER, PORTAL_PROVIDER)
 
 
-def forecast_rows(df: pd.DataFrame, fetched_at: pd.Timestamp, region: str = "national") -> list[dict]:
+def forecast_rows(df: pd.DataFrame, fetched_at: pd.Timestamp, region: str = "national",
+                  provider: str = PRIMARY_PROVIDER) -> list[dict]:
     rows = []
     for _, r in df.iterrows():
         lead = max(0, int((r["from"] - fetched_at).total_seconds() // 60))
         rows.append({
-            "provider": "neso",
+            "provider": provider,
             "region": region,
             "fetched_at": fetched_at.to_pydatetime(),
             "slot_from": r["from"].to_pydatetime(),
@@ -139,7 +150,7 @@ def prune_regional(engine: Engine, now: pd.Timestamp) -> tuple[int, int]:
     cutoff = (now - pd.Timedelta(days=REGIONAL_RETENTION_DAYS)).to_pydatetime()
     with engine.begin() as conn:
         f = conn.execute(delete(ForecastLog).where(
-            ForecastLog.provider == "neso", ForecastLog.region != "national", ForecastLog.fetched_at < cutoff))
+            ForecastLog.provider.in_(LIVE_PROVIDERS), ForecastLog.region != "national", ForecastLog.fetched_at < cutoff))
         m = conn.execute(delete(GenerationMix).where(
             GenerationMix.region != "national", GenerationMix.fetched_at < cutoff))
     return f.rowcount, m.rowcount
@@ -167,9 +178,22 @@ def recent_fetch(engine: Engine, now: pd.Timestamp, region: str = "national") ->
     with engine.connect() as conn:
         last = conn.execute(
             select(func.max(ForecastLog.fetched_at)).where(
-                ForecastLog.provider == "neso", ForecastLog.region == region, ForecastLog.fetched_at > since)
+                ForecastLog.provider.in_(LIVE_PROVIDERS), ForecastLog.region == region, ForecastLog.fetched_at > since)
         ).scalar()
     return None if last is None else pd.Timestamp(last)
+
+
+def last_source(engine: Engine, region: str = "national") -> Optional[str]:
+    """Provider of the newest live fetch for `region` ("neso" or "neso-portal"), if any."""
+    from sqlalchemy import select
+
+    from api.models import ForecastLog
+
+    with engine.connect() as conn:
+        return conn.execute(
+            select(ForecastLog.provider).where(ForecastLog.provider.in_(LIVE_PROVIDERS), ForecastLog.region == region)
+            .order_by(ForecastLog.fetched_at.desc()).limit(1)
+        ).scalar()
 
 
 def run(now: Optional[pd.Timestamp] = None, provider: Optional[NESOProvider] = None,
@@ -187,9 +211,24 @@ def run(now: Optional[pd.Timestamp] = None, provider: Optional[NESOProvider] = N
             return {"status": "skipped", "last_fetched_at": str(last)}
 
     provider = provider or NESOProvider()
-    df = provider.fetch_live(now)  # raises on failure: never log fallback data
+    backoff = last_source(engine) == PORTAL_PROVIDER  # the API was down last run
+    if backoff and hasattr(provider, "retries"):
+        provider.retries = 0
+    try:
+        df = provider.fetch_live(now)  # raises on failure: never log fallback data
+    except Exception as exc:
+        primary_error = str(exc)
+        log.warning("Carbon Intensity API failed%s: %s; trying the %s",
+                    " (backoff: 1 attempt)" if backoff else "", exc, PORTAL_LABEL)
+        try:
+            df, history = fetch_portal_national(now)
+        except Exception as pexc:
+            log.error("both sources failed, nothing logged: %s; %s", primary_error, pexc)
+            raise ForecastUnavailable(f"{primary_error}; {pexc}") from pexc
+        return _run_portal(engine, now, df, history, primary_error)
+
     inserted = log_forecast(engine, forecast_rows(df, now))
-    log.info("logged %s of %d forecast slots", inserted, len(df))
+    log.info("source=%s: logged %s of %d forecast slots", PRIMARY_PROVIDER, inserted, len(df))
 
     # The mix is secondary: if NESO's /generation fails, the forecast is still logged.
     mix = provider.get_generation_mix()
@@ -199,9 +238,53 @@ def run(now: Optional[pd.Timestamp] = None, provider: Optional[NESOProvider] = N
     else:
         log.info("logged %s generation-mix rows", mix_inserted)
 
-    result = {"status": "logged", "slots": len(df), "inserted": inserted, "mix_inserted": mix_inserted}
+    result = {"status": "logged", "source": PRIMARY_PROVIDER, "slots": len(df), "inserted": inserted,
+              "mix_inserted": mix_inserted}
     result.update(log_regions(engine, now))
     result.update(top_up_history(engine, now))
+    pruned = prune_regional(engine, now)
+    result["pruned"] = {"forecast": pruned[0], "mix": pruned[1]}
+    return result
+
+
+def _run_portal(engine: Engine, now: pd.Timestamp, df: pd.DataFrame, history: pd.DataFrame,
+                primary_error: str) -> dict:
+    """The rest of a run whose national forecast came from the portal: no further API calls.
+
+    One more datastore request (regional; the limiter spaces it from the national one). History
+    for the last 24h comes from the same two responses. The portal publishes no generation mix.
+    """
+    inserted = log_forecast(engine, forecast_rows(df, now, provider=PORTAL_PROVIDER))
+    log.info("source=%s: logged %s of %d forecast slots", PORTAL_PROVIDER, inserted, len(df))
+    result = {"status": "logged", "source": PORTAL_PROVIDER, "primary_error": primary_error,
+              "slots": len(df), "inserted": inserted, "mix_inserted": 0,
+              "mix_error": f"skipped: Carbon Intensity API down and the {PORTAL_LABEL} publishes no generation mix"}
+    written, errors = 0, []
+    try:
+        written += upsert_history(engine, history_rows(history, now, "national"))
+    except Exception as exc:
+        errors.append(f"national: {exc}")
+    try:
+        frames, regional_history = fetch_portal_regional(now)
+    except Exception as exc:
+        log.warning("regional forecasts unavailable this run (%s): %s", PORTAL_LABEL, exc)
+        result.update({"regions": 0, "regional_inserted": 0, "regional_mix_inserted": 0, "regional_error": str(exc)})
+        errors.append(f"regional: {exc}")
+    else:
+        rows = [r for rid, f in frames.items() for r in forecast_rows(f, now, region_key(rid), PORTAL_PROVIDER)]
+        result.update({"regions": len(frames), "regional_inserted": log_forecast(engine, rows), "regional_mix_inserted": 0})
+        log.info("source=%s: logged %s regional forecast rows (%d regions)", PORTAL_PROVIDER,
+                 result["regional_inserted"], len(frames))
+        try:
+            written += upsert_history(engine, [r for rid, h in regional_history.items()
+                                               for r in history_rows(h, now, region_key(rid))])
+        except Exception as exc:
+            errors.append(f"regional: {exc}")
+    for e in errors:
+        log.warning("history top-up failed (%s)", e)
+    result["history_written"] = written
+    if errors:
+        result["history_error"] = "; ".join(errors)
     pruned = prune_regional(engine, now)
     result["pruned"] = {"forecast": pruned[0], "mix": pruned[1]}
     return result
@@ -250,7 +333,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--force", action="store_true", help="log even if a fetch was logged recently")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    run(force=args.force)
+    try:
+        out = run(force=args.force)
+    except ForecastUnavailable:
+        return 1  # already logged: both sources failed, nothing written (the workflow run fails)
+    log.info("done: status=%s source=%s", out["status"], out.get("source", "-"))
     return 0
 
 

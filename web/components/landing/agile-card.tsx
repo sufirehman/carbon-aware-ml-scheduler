@@ -9,7 +9,7 @@ import type { PricesResponse } from "@/lib/api";
 import { agileCost } from "@/lib/calculator";
 import { DEFAULT_FORM } from "@/lib/calculator-form";
 import { REGIONS } from "@/lib/regions";
-import { useJson } from "@/lib/snapshot";
+import { useJson } from "@/lib/use-json";
 import { fmtDayTime, fmtTime } from "@/lib/format";
 
 /** The window the card looks for: the calculator's default job length. */

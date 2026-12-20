@@ -1,9 +1,15 @@
 """NESO (GB) Carbon Intensity API provider: national and regional 48-hour forecasts.
 
 The signal is *average* carbon intensity of generation, not marginal intensity.
+
+Source order for live forecasts (NESOProvider.get_forecast): the Carbon Intensity API, then the
+NESO Data Portal (neso_portal.py, national and regions only), then the cached fallback. A source
+that fails is skipped for a while (Backoff), so a long outage costs one probe per backoff period.
 """
 from __future__ import annotations
 
+import logging
+import threading
 import time
 from typing import Optional
 
@@ -39,6 +45,8 @@ REGIONS = {
 
 COLUMNS = ["from", "to", "forecast", "actual", "index"]
 
+log = logging.getLogger("camltc.providers")
+
 # NESO's per-request range limits for historical data (regional rejects 14 days exactly).
 NATIONAL_HISTORY_MAX_DAYS = 28
 REGIONAL_HISTORY_MAX_DAYS = 13
@@ -55,6 +63,49 @@ class ForecastUnavailable(RuntimeError):
 
 class PostcodeNotFound(ValueError):
     """The API has no region for this postcode (it returns `null`)."""
+
+
+class Backoff:
+    """In-process backoff for one source: after a failure it is skipped for `base` seconds,
+    doubling per consecutive failure up to `cap`. A success resets it."""
+
+    def __init__(self, name: str, base: float = 60, cap: float = 1800, clock=time.time):
+        self.name = name
+        self.base = base
+        self.cap = cap
+        self._clock = clock
+        self.failures = 0
+        self.retry_at = 0.0
+        self._lock = threading.Lock()
+
+    def active(self) -> bool:
+        """True while the source should be skipped."""
+        return self._clock() < self.retry_at
+
+    def failed(self) -> None:
+        with self._lock:
+            self.failures += 1
+            wait = min(self.cap, self.base * 2 ** (self.failures - 1))
+            self.retry_at = self._clock() + wait
+        log.warning("%s failed (%d in a row): skipping it for %d s", self.name, self.failures, wait)
+
+    def succeeded(self) -> None:
+        with self._lock:
+            if self.failures:
+                log.info("%s answering again after %d failures", self.name, self.failures)
+            self.failures = 0
+            self.retry_at = 0.0
+
+    def describe(self) -> str:
+        at = pd.Timestamp(self.retry_at, unit="s", tz="UTC").strftime("%H:%M:%S")
+        return f"{self.name} backing off after {self.failures} failures (next try {at} UTC)"
+
+    reset = succeeded
+
+
+PRIMARY_BACKOFF = Backoff("Carbon Intensity API")
+PORTAL_BACKOFF = Backoff("NESO Data Portal")
+PORTAL_TTL_SECONDS = 1800  # the portal updates hourly; one fetch serves every request for 30 min
 
 
 def _iso(ts: pd.Timestamp) -> str:
@@ -294,10 +345,50 @@ class NESOProvider:
         df.attrs["fallback_reason"] = reason
         return df
 
+    def fetch_portal(self, now: Optional[pd.Timestamp] = None) -> pd.DataFrame:
+        """This region's (or GB's) forecast from the NESO Data Portal, labelled with its source.
+
+        One portal call serves all regions (or GB) for PORTAL_TTL_SECONDS. Raises
+        ForecastUnavailable for postcodes (the portal has no lookup) and when the portal fails.
+        """
+        from . import neso_portal as portal  # local import: neso_portal imports this module
+
+        now = _utc(now)
+        if self.postcode:
+            raise ForecastUnavailable(f"{portal.PORTAL_LABEL} has no postcode lookup")
+        key = ("neso-portal", "regional" if self.region_id else "national")
+        hit = FORECAST_CACHE.get(key, ttl=PORTAL_TTL_SECONDS)
+        if hit is not None:
+            _, (fetched_at, data) = hit
+        else:
+            if PORTAL_BACKOFF.active():
+                raise portal.PortalUnavailable(PORTAL_BACKOFF.describe())
+            try:
+                data = portal.fetch_regional(now)[0] if self.region_id else portal.fetch_national(now)[0]
+            except portal.PortalRateLimited:
+                raise
+            except ForecastUnavailable:
+                PORTAL_BACKOFF.failed()
+                raise
+            PORTAL_BACKOFF.succeeded()
+            fetched_at = now
+            FORECAST_CACHE.set(key, (fetched_at, data))
+        df = data.get(self.region_id) if self.region_id else data
+        if df is None:
+            raise portal.PortalUnavailable(f"{portal.PORTAL_LABEL} has no forecast for {self.region_label} now")
+        df = df.copy()
+        self._label(df, source="live", fetched_at=fetched_at,
+                    detail=f"live · {portal.PORTAL_LABEL} (Carbon Intensity API unavailable) · "
+                           f"fetched {fetched_at.strftime('%H:%M')} UTC")
+        df.attrs.update({"signal": portal.PORTAL_SIGNAL, "provider": portal.PORTAL_PROVIDER})
+        return df
+
     def get_forecast(self, now: Optional[pd.Timestamp] = None, allow_fallback: bool = True) -> pd.DataFrame:
         """Future slots only (to > now). Cached in memory for `ttl` seconds.
 
-        df.attrs carries: source ("live" | "cached"), detail, region, signal.
+        Sources in order: the Carbon Intensity API, the NESO Data Portal, the cached fallback
+        (the last two only with allow_fallback). A failed source is skipped while it backs off.
+        df.attrs carries: source ("live" | "cached"), detail, region, signal, provider.
         PostcodeNotFound is never swallowed: it is a user error, not an outage.
         """
         now = _utc(now)
@@ -305,14 +396,32 @@ class NESOProvider:
         if hit is not None:
             _, df = hit
             return drop_past_slots(df.copy(), now)
-        try:
-            df = self.fetch_live(now)
-        except PostcodeNotFound:
-            raise
-        except Exception as exc:
-            if not allow_fallback:
+        if PRIMARY_BACKOFF.active():
+            primary_error = PRIMARY_BACKOFF.describe()
+        else:
+            try:
+                df = self.fetch_live(now)
+            except PostcodeNotFound:
                 raise
-            return self.fallback(now, reason=str(exc))
+            except Exception as exc:
+                PRIMARY_BACKOFF.failed()
+                if not allow_fallback:
+                    raise
+                primary_error = str(exc)
+            else:
+                PRIMARY_BACKOFF.succeeded()
+                df.attrs["provider"] = "neso"
+                FORECAST_CACHE.set(self.cache_key, df)
+                return drop_past_slots(df.copy(), now)
+        if not allow_fallback:
+            raise ForecastUnavailable(primary_error)
+        try:
+            df = self.fetch_portal(now)
+        except ForecastUnavailable as exc:
+            log.warning("forecast for %s: %s; %s; serving the cached fallback", self.region_label, primary_error, exc)
+            return self.fallback(now, reason=f"{primary_error}; {exc}")
+        log.warning("forecast for %s: %s; using the NESO Data Portal", self.region_label, primary_error)
+        df.attrs["fallback_reason"] = primary_error
         FORECAST_CACHE.set(self.cache_key, df)
         return drop_past_slots(df.copy(), now)
 
@@ -327,6 +436,8 @@ class NESOProvider:
             except Exception:
                 return None
             return df.attrs.get("generation_mix")
+        if PRIMARY_BACKOFF.active():
+            return None  # don't probe the API from here while it is backing off
         try:
             payload = get_json(f"{BASE_URL}/generation", timeout=self.timeout, retries=self.retries)
             return {g["fuel"]: float(g["perc"]) for g in payload["data"]["generationmix"]}
