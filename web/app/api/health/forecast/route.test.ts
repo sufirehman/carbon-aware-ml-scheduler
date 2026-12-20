@@ -48,26 +48,29 @@ describe("GET /api/health/forecast", () => {
     ["0", 200, "ok"],
     ["31", 200, "ok"], // one missed run
     ["74", 200, "ok"],
-    ["75", 503, "stale"], // two missed runs
-    ["300", 503, "stale"],
+    ["75", 200, "degraded"], // two missed runs: an outage the logger rides out, no alert
+    ["300", 200, "degraded"],
+    ["1439", 200, "degraded"],
+    ["1440", 503, "stale"], // a day without a fresh forecast: alert
+    ["11419", 503, "stale"],
   ])("age %s min -> %i %s", async (age, code, status) => {
     fakeNeon(age);
     const res = await GET();
     expect(res.status).toBe(code);
-    expect(await res.json()).toEqual({ status, age_minutes: Number(age), max_age_minutes: 75, source: "neso" });
+    expect(await res.json()).toEqual({ status, age_minutes: Number(age), alert_after_minutes: 1440, source: "neso" });
     expect(res.headers.get("cache-control")).toBe("no-store");
   });
 
   it("returns only the age and source: no forecast data", async () => {
     fakeNeon("12");
-    expect(Object.keys(await (await GET()).json()).sort()).toEqual(["age_minutes", "max_age_minutes", "source", "status"]);
+    expect(Object.keys(await (await GET()).json()).sort()).toEqual(["age_minutes", "alert_after_minutes", "source", "status"]);
   });
 
   it("a portal fallback fetch keeps it healthy and says so", async () => {
     fakeNeon("20", false, "neso-portal");
     const res = await GET();
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: "ok", age_minutes: 20, max_age_minutes: 75, source: "neso-portal" });
+    expect(await res.json()).toEqual({ status: "ok", age_minutes: 20, alert_after_minutes: 1440, source: "neso-portal" });
   });
 
   it("counts only live national fetches from either source, measured by the database clock", async () => {
@@ -83,7 +86,7 @@ describe("GET /api/health/forecast", () => {
     fakeNeon(null);
     const res = await GET();
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ status: "stale", age_minutes: null, max_age_minutes: 75, source: null });
+    expect(await res.json()).toEqual({ status: "stale", age_minutes: null, alert_after_minutes: 1440, source: null });
   });
 
   it("database down or not configured: 503 with no details", async () => {
@@ -91,7 +94,7 @@ describe("GET /api/health/forecast", () => {
     const res = await GET();
     expect(res.status).toBe(503);
     const text = await res.text();
-    expect(JSON.parse(text)).toEqual({ status: "unavailable", age_minutes: null, max_age_minutes: 75, source: null });
+    expect(JSON.parse(text)).toEqual({ status: "unavailable", age_minutes: null, alert_after_minutes: 1440, source: null });
     expect(text).not.toContain("neon.tech");
 
     vi.stubEnv("DATABASE_URL", "");

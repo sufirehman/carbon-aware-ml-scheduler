@@ -1,0 +1,51 @@
+name: Migrate production
+
+# Manual only: applies pending Alembic migrations (api/migrations) to the database in the
+# DATABASE_URL secret (Neon main = production). Nothing else migrates: not the logger, not the
+# backfill, not a deploy. Run it only when a release says a migration is pending
+# (docs/OPERATIONS.md). Safe to re-run: at head it changes nothing.
+# Actions -> "Migrate production" -> Run workflow -> type "migrate" -> Run.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "migrate" to apply pending migrations to production'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forecast-logger # never while the logger or backfill is writing
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    if: inputs.confirm == 'migrate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -e ".[api]"
+
+      - name: Revision before
+        run: alembic -c api/alembic.ini current
+
+      - name: Pending migrations
+        run: alembic -c api/alembic.ini history -r current:head
+
+      - name: Apply migrations
+        run: alembic -c api/alembic.ini upgrade head
+
+      - name: Revision after (should end in "(head)")
+        run: alembic -c api/alembic.ini current

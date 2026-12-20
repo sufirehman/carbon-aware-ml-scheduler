@@ -1,7 +1,7 @@
 """Data providers: NESO carbon intensity (GB; Carbon Intensity API, NESO Data Portal fallback)
 and Octopus Agile prices."""
-from .cache import FORECAST_CACHE, load_snapshot
 from . import neso_portal
+from .cache import FORECAST_CACHE, load_snapshot
 from .neso import (
     PORTAL_BACKOFF,
     PRIMARY_BACKOFF,

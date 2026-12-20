@@ -6,6 +6,8 @@ name: Forecast logger
 # skips if a national fetch was logged in the last 20 min, so it only writes when
 # the primary missed. Manual runs (workflow_dispatch) always log. To load NESO
 # history (heatmap + uncertainty band), run the separate "Backfill history" workflow.
+# It never migrates the database: schema changes go through the manual "Migrate production"
+# workflow. A NESO outage exits 0 with a warning (nothing written); a red run is our fault.
 on:
   schedule:
     - cron: "17,47 * * * *"
@@ -34,9 +36,6 @@ jobs:
 
       - name: Install
         run: pip install -e ".[api]"
-
-      - name: Apply migrations
-        run: alembic -c api/alembic.ini upgrade head
 
       - name: Log forecast (skips if logged in the last 20 min, unless run manually)
         run: python -m jobs.forecast_logger ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}

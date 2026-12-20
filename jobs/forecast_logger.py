@@ -19,8 +19,9 @@ Actions as the backup: if a national fetch was logged in the last RECENT_MINUTES
 the two schedulers don't both log every half hour.
 
 The web app reads the latest logged forecast through GET /api/snapshot.
-Only live data is logged. If both NESO sources are down the run fails and nothing is written:
-logging the bundled fallback would poison the forecast-error history.
+Only live data is logged. If both NESO sources are down nothing is written (logging the bundled
+fallback would poison the forecast-error history) and the script exits 0 with a warning: an
+upstream outage is not ours to fix. It exits non-zero only for our faults (code, database, config).
 Backoff: if the newest national fetch came from the portal (the API was down last run), the API
 gets one attempt with no retries, so a long outage costs one probe per run.
 """
@@ -150,7 +151,8 @@ def prune_regional(engine: Engine, now: pd.Timestamp) -> tuple[int, int]:
     cutoff = (now - pd.Timedelta(days=REGIONAL_RETENTION_DAYS)).to_pydatetime()
     with engine.begin() as conn:
         f = conn.execute(delete(ForecastLog).where(
-            ForecastLog.provider.in_(LIVE_PROVIDERS), ForecastLog.region != "national", ForecastLog.fetched_at < cutoff))
+            ForecastLog.provider.in_(LIVE_PROVIDERS), ForecastLog.region != "national",
+            ForecastLog.fetched_at < cutoff))
         m = conn.execute(delete(GenerationMix).where(
             GenerationMix.region != "national", GenerationMix.fetched_at < cutoff))
     return f.rowcount, m.rowcount
@@ -222,7 +224,7 @@ def run(now: Optional[pd.Timestamp] = None, provider: Optional[NESOProvider] = N
                     " (backoff: 1 attempt)" if backoff else "", exc, PORTAL_LABEL)
         try:
             df, history = fetch_portal_national(now)
-        except Exception as pexc:
+        except ForecastUnavailable as pexc:  # anything else is a fault in our code: let it fail the run
             log.error("both sources failed, nothing logged: %s; %s", primary_error, pexc)
             raise ForecastUnavailable(f"{primary_error}; {pexc}") from pexc
         return _run_portal(engine, now, df, history, primary_error)
@@ -272,7 +274,8 @@ def _run_portal(engine: Engine, now: pd.Timestamp, df: pd.DataFrame, history: pd
         errors.append(f"regional: {exc}")
     else:
         rows = [r for rid, f in frames.items() for r in forecast_rows(f, now, region_key(rid), PORTAL_PROVIDER)]
-        result.update({"regions": len(frames), "regional_inserted": log_forecast(engine, rows), "regional_mix_inserted": 0})
+        result.update({"regions": len(frames), "regional_inserted": log_forecast(engine, rows),
+                       "regional_mix_inserted": 0})
         log.info("source=%s: logged %s regional forecast rows (%d regions)", PORTAL_PROVIDER,
                  result["regional_inserted"], len(frames))
         try:
@@ -335,8 +338,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         out = run(force=args.force)
-    except ForecastUnavailable:
-        return 1  # already logged: both sources failed, nothing written (the workflow run fails)
+    except ForecastUnavailable as exc:
+        # Upstream outage, not our fault: nothing written, the next run retries. Exit 0 so the
+        # workflow stays green (a red run should mean we must act); the annotation shows it.
+        print(f"::warning title=NESO upstream unavailable::{exc}", flush=True)
+        log.warning("done: status=upstream_unavailable (nothing written; the next run retries)")
+        return 0
     log.info("done: status=%s source=%s", out["status"], out.get("source", "-"))
     return 0
 

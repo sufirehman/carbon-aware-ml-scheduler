@@ -19,7 +19,7 @@ import "server-only";
  *     and pruning of regional fetches older than REGIONAL_RETENTION_DAYS
  */
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
-import { fetchPortalNational, fetchPortalRegional, PORTAL_GAP_MS, PORTAL_LABEL } from "./neso-portal";
+import { fetchPortalNational, fetchPortalRegional, PORTAL_GAP_MS, PORTAL_LABEL, PortalUnavailable } from "./neso-portal";
 
 export const NESO_BASE = "https://api.carbonintensity.org.uk";
 export const REGION = "national";
@@ -356,7 +356,8 @@ export async function logForecast(databaseUrl: string, opts: LogOptions = {}): P
       try {
         portal = await fetchPortalNational(fetchedAt);
       } catch (e) {
-        throw new NesoUnavailable(`${primaryError}; ${message(e)}`);
+        if (!(e instanceof PortalUnavailable)) throw e; // a fault in our code, not upstream
+        throw new NesoUnavailable(`${primaryError}; ${e.message}`);
       }
       const inserted = await insertForecastRows(sql, portal.forecast.map((s) => ({ region: REGION, s })), fetchedAt, PORTAL_PROVIDER);
       return { source: PORTAL_PROVIDER, slots: portal.forecast, inserted, backoff, primaryError, history: portal.history };

@@ -4,6 +4,7 @@ name: Backfill history
 # and the uncertainty band, national + 14 regions. Rows are keyed by region + slot and
 # refreshed in place, so running it again never duplicates anything.
 # Actions -> "Backfill history" -> Run workflow. The default (8 weeks) is what the site uses.
+# Needs the schema in place: run "Migrate production" first if a migration is pending.
 on:
   workflow_dispatch:
     inputs:
@@ -37,9 +38,6 @@ jobs:
 
       - name: Install
         run: pip install -e ".[api]"
-
-      - name: Apply migrations
-        run: alembic -c api/alembic.ini upgrade head
 
       - name: Backfill ${{ inputs.weeks || '8' }} weeks of NESO history
         run: python -m jobs.backfill --weeks "$WEEKS"

@@ -289,11 +289,13 @@ describe("logging", () => {
     expect(queries.some((q) => q.query.includes("max(fetched_at)"))).toBe(false);
   });
 
-  it("writes nothing and returns 502 when the API and the portal are both down", async () => {
+  it("both sources down: 200 upstream_unavailable (never 5xx, so cron-job.org keeps the job), nothing written", async () => {
     const { queries } = fakeServices({ nesoDown: true, portal: "down" });
     const res = await authed();
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(200);
     const body = await res.json();
+    expect(body.status).toBe("upstream_unavailable");
+    expect(body.detail).toBe("nothing written; the next scheduled run retries");
     expect(body.error).toMatch(/Carbon Intensity API unavailable: HTTP 503; NESO Data Portal unavailable: HTTP 503/);
     expect(queries.some((q) => q.query.startsWith("INSERT"))).toBe(false);
   }, 15_000);
@@ -305,6 +307,22 @@ describe("logging", () => {
     expect(await res.json()).toMatchObject({ status: "logged", inserted: 3, mix_inserted: 0, mix_error: expect.any(String) });
     expect(queries.some((q) => q.query.startsWith("INSERT INTO generation_mix") && q.params[1] === "national")).toBe(false);
   }, 15_000);
+});
+
+describe("real faults are still 5xx", () => {
+  it("a database error is 500 with only the error type, never connection details", async () => {
+    fakeServices();
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("neon.tech")) throw new TypeError("fetch failed: ep-test-000000.c-3.eu-west-2.aws.neon.tech");
+      return inner(input, init);
+    }));
+    const res = await authed();
+    expect(res.status).toBe(500);
+    const text = await res.text();
+    expect(JSON.parse(text)).toMatchObject({ status: "failed", error: expect.stringMatching(/^internal error \(/) });
+    expect(text).not.toContain("neon.tech");
+  });
 });
 
 describe("responds before logging (cron-job.org times out at 30 s)", () => {
@@ -355,7 +373,7 @@ describe("responds before logging (cron-job.org times out at 30 s)", () => {
     await expect(Promise.resolve(background[0]())).resolves.toBeDefined();
     expect(queries.some((q) => q.query.startsWith("INSERT"))).toBe(false);
     expect(logLines().some((l) => /step=national ms=\d+ failed \(NesoUnavailable\)/.test(l))).toBe(true);
-    expect(logLines().at(-1)).toMatch(/done status=failed reason=neso total_ms=\d+ error="Carbon Intensity API unavailable: HTTP 503; NESO Data Portal unavailable: HTTP 503"/);
+    expect(logLines().at(-1)).toMatch(/done status=upstream_unavailable total_ms=\d+ error="Carbon Intensity API unavailable: HTTP 503; NESO Data Portal unavailable: HTTP 503"/);
   }, 15_000);
 
   it("never logs the database URL", async () => {
@@ -434,8 +452,10 @@ describe("fallback to the NESO Data Portal", () => {
   it("rejects placeholder rows: no current forecast on the portal is a failure, nothing written", async () => {
     const { queries } = fakeServices({ nesoDown: true, portal: "empty" });
     const res = await authed();
-    expect(res.status).toBe(502);
-    expect((await res.json()).error).toMatch(/NESO Data Portal has no national forecast for the current half-hour/);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.status).toBe("upstream_unavailable");
+    expect(body.error).toMatch(/NESO Data Portal has no national forecast for the current half-hour/);
     expect(queries.some((q) => q.query.startsWith("INSERT"))).toBe(false);
   }, 15_000);
 

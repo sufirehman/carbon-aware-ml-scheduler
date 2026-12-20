@@ -268,3 +268,33 @@ def test_logger_writes_nothing_when_both_sources_are_down(engine, portal):
     with pytest.raises(neso.ForecastUnavailable, match="Carbon Intensity API unavailable.*no national forecast"):
         forecast_logger.run(now=NOW, provider=FakeProvider(down=True), engine=engine)
     assert _rows(engine, "select count(*) from forecast_log")[0][0] == 0
+
+
+# ---- exit codes of the backup logger (GitHub Actions) ---------------------------------
+
+def test_main_exits_0_with_a_warning_when_upstream_is_down(monkeypatch, capsys):
+    def upstream_down(force=False):
+        raise neso.ForecastUnavailable("Carbon Intensity API unavailable; NESO Data Portal has no national forecast")
+
+    monkeypatch.setattr(forecast_logger, "run", upstream_down)
+    assert forecast_logger.main([]) == 0
+    assert "::warning title=NESO upstream unavailable::" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fault", [RuntimeError("database unreachable"), SystemExit("DATABASE_URL is not set")])
+def test_main_fails_on_our_faults(monkeypatch, fault):
+    def broken(force=False):
+        raise fault
+
+    monkeypatch.setattr(forecast_logger, "run", broken)
+    with pytest.raises(type(fault)):
+        forecast_logger.main([])
+
+
+def test_a_bug_in_the_portal_code_is_not_reported_as_upstream(engine, monkeypatch):
+    def bug(now):
+        raise KeyError("datetime")
+
+    monkeypatch.setattr(forecast_logger, "fetch_portal_national", bug)
+    with pytest.raises(KeyError):
+        forecast_logger.run(now=NOW, provider=FakeProvider(down=True), engine=engine)

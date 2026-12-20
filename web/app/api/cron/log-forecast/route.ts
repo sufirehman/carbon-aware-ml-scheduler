@@ -5,8 +5,11 @@ import { logForecast, NesoUnavailable, type LogResult } from "@/lib/server/forec
 /**
  * POST /api/cron/log-forecast: log the live NESO 48h forecast (national, then the 14 regions,
  * mix and history top-up) to Neon, from the Carbon Intensity API or, when it fails, the NESO
- * Data Portal (see lib/server/forecast-log.ts for the order and the backoff). Called every 30 min by cron-job.org (30 s timeout); GitHub
- * Actions is the backup.
+ * Data Portal (see lib/server/forecast-log.ts for the order and the backoff). Called every 30 min
+ * by cron-job.org (30 s timeout); GitHub Actions is the backup. See docs/OPERATIONS.md.
+ *
+ * Upstream outages are not our fault and fix themselves, so they never return 5xx: cron-job.org
+ * disables a job after 25+ failures in a row. 5xx means a fault in our code or the database.
  *
  * Auth: `Authorization: Bearer <CRON_SECRET>`. With CRON_SECRET unset the endpoint refuses
  * every request.
@@ -18,8 +21,9 @@ import { logForecast, NesoUnavailable, type LogResult } from "@/lib/server/forec
  *   ?force=1  log even if a national fetch was logged in the last 20 minutes
  *   ?wait=1   run synchronously and return the result (manual checks; may take tens of seconds)
  *
- * 202 accepted | with ?wait=1: 200 logged / 200 skipped / 502 both NESO sources down (nothing written) /
- * 500 database error | 401 bad secret | 503 not configured
+ * 202 accepted | with ?wait=1: 200 logged / 200 skipped / 200 upstream_unavailable (both NESO
+ * sources down, nothing written, the next run retries) / 500 internal (our code or the database)
+ * | 401 bad secret | 503 not configured
  */
 // Covers the work done after the response too. Worst cases: API up but slow, national ~26 s +
 // secondary ~17 s; API down, national ~26 s + portal 10 s, then portal regional 1 s + 10 s.
@@ -35,7 +39,9 @@ function authorised(request: Request, secret: string): boolean {
 const log = (msg: string) => console.log(`log-forecast ${msg}`);
 
 /** Run the logger, logging each step; never throws. Errors are reduced to safe text. */
-async function run(databaseUrl: string, force: boolean): Promise<{ status: number; body: LogResult | { status: "failed"; error: string } }> {
+type Failure = { status: "upstream_unavailable" | "failed"; error: string; detail?: string };
+
+async function run(databaseUrl: string, force: boolean): Promise<{ status: number; body: LogResult | Failure }> {
   const t0 = performance.now();
   try {
     const result = await logForecast(databaseUrl, {
@@ -48,14 +54,17 @@ async function run(databaseUrl: string, force: boolean): Promise<{ status: numbe
   } catch (e) {
     const ms = Math.round(performance.now() - t0);
     if (e instanceof NesoUnavailable) {
-      // Both sources failed; the message names each source's error (no secrets in it).
-      log(`done status=failed reason=neso total_ms=${ms} error=${JSON.stringify(e.message)}`);
-      return { status: 502, body: { status: "failed", error: e.message } };
+      // Both sources failed; the message names each source's error (no secrets in it). Not a fault.
+      log(`done status=upstream_unavailable total_ms=${ms} error=${JSON.stringify(e.message)}`);
+      return {
+        status: 200,
+        body: { status: "upstream_unavailable", error: e.message, detail: "nothing written; the next scheduled run retries" },
+      };
     }
-    // Driver errors can echo connection details: log and return only the error type.
+    // Our code or the database. Driver errors can echo connection details: log and return only the type.
     const kind = e instanceof Error ? e.name : "error";
-    console.error(`log-forecast done status=failed reason=database (${kind}) total_ms=${ms}`);
-    return { status: 500, body: { status: "failed", error: `database error (${kind})` } };
+    console.error(`log-forecast done status=failed reason=internal (${kind}) total_ms=${ms}`);
+    return { status: 500, body: { status: "failed", error: `internal error (${kind})` } };
   }
 }
 

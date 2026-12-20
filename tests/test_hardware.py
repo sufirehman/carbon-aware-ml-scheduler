@@ -21,7 +21,8 @@ def _load(path):
 
 
 def test_migration_seeds_match_the_camltc_library():
-    seeded = [tuple(r) for r in _load(MIGRATION).LIBRARY] + [tuple(r) for r in _load(VERSIONS / "0005_consumer_gpus.py").ADDED]
+    seeded = [tuple(r) for r in _load(MIGRATION).LIBRARY]
+    seeded += [tuple(r) for r in _load(VERSIONS / "0005_consumer_gpus.py").ADDED]
     assert len(seeded) == len(set(r[0] for r in seeded))
     assert sorted(seeded) == sorted(tuple(r) for r in HARDWARE_LIBRARY)
 

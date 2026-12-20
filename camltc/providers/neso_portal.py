@@ -71,7 +71,8 @@ class RateLimiter:
             if len(self._calls) >= self.per_minute:
                 wait = 60 - (now - self._calls[0])
                 raise PortalRateLimited(
-                    f"{PORTAL_LABEL}: our limit of {self.per_minute} datastore requests/min reached, retry in {wait:.0f} s")
+                    f"{PORTAL_LABEL}: our limit of {self.per_minute} datastore requests/min reached, "
+                    f"retry in {wait:.0f} s")
             if self._calls and now - self._calls[-1] < self.min_gap:
                 self._sleep(self.min_gap - (now - self._calls[-1]))
                 now = self._clock()
@@ -99,7 +100,8 @@ def search(resource: str, now: Optional[pd.Timestamp] = None, timeout=DEFAULT_TI
     try:
         resp = requests.post(
             DATASTORE_URL,
-            json={"resource_id": resource, "filters": {"datetime": slots}, "sort": "datetime", "limit": len(slots) + 10},
+            json={"resource_id": resource, "filters": {"datetime": slots}, "sort": "datetime",
+                  "limit": len(slots) + 10},
             headers={"Accept": "application/json"},
             timeout=timeout,
         )
@@ -135,7 +137,8 @@ def _split(rows: list[dict], now: Optional[pd.Timestamp], what: str) -> tuple[pd
 
 def _slot(record: dict, forecast, actual, index) -> dict:
     start = pd.Timestamp(str(record["datetime"])[:19], tz="UTC")
-    return {"from": start, "to": start + pd.Timedelta(minutes=30), "forecast": forecast, "actual": actual, "index": index}
+    return {"from": start, "to": start + pd.Timedelta(minutes=30), "forecast": forecast, "actual": actual,
+            "index": index}
 
 
 def parse_national(records: list[dict], now: Optional[pd.Timestamp] = None) -> tuple[pd.DataFrame, pd.DataFrame]:
