@@ -298,3 +298,16 @@ def test_a_bug_in_the_portal_code_is_not_reported_as_upstream(engine, monkeypatc
     monkeypatch.setattr(forecast_logger, "fetch_portal_national", bug)
     with pytest.raises(KeyError):
         forecast_logger.run(now=NOW, provider=FakeProvider(down=True), engine=engine)
+
+
+def test_logger_backs_off_in_a_total_outage(engine, portal):
+    """Both sources down writes nothing, so "last source was the portal" never happens: the age
+    of the newest fetch must trigger the backoff, or every run would retry a hanging API."""
+    assert forecast_logger.should_back_off(engine, NOW)  # nothing logged yet
+    forecast_logger.run(now=NOW, provider=FakeProvider(make_forecast([100, 90])), engine=engine)
+    assert [forecast_logger.should_back_off(engine, NOW + pd.Timedelta(minutes=m)) for m in (30, 44, 45, 600)] == \
+        [False, False, True, True]
+    normal, hung = FakeProvider(make_forecast([100, 90])), FakeProvider(make_forecast([100, 90]))
+    forecast_logger.run(now=NOW + pd.Timedelta(minutes=30), provider=normal, engine=engine, force=True)
+    forecast_logger.run(now=NOW + pd.Timedelta(minutes=600), provider=hung, engine=engine, force=True)
+    assert (normal.retries, hung.retries) == (2, 0)

@@ -6,8 +6,9 @@ import "server-only";
  *   - only live NESO data is logged. Source order: the Carbon Intensity API (provider "neso"),
  *     then, if it fails, the NESO Data Portal (provider "neso-portal", see neso-portal.ts). If both
  *     fail, nothing is written (the bundled fallback is never logged)
- *   - backoff: if the newest national fetch came from the portal (the API was down last run),
- *     the API gets one attempt and no retries, and a failure skips its other calls (mix, regions,
+ *   - backoff: if the newest national fetch came from the portal, or is older than
+ *     BACKOFF_AFTER_MINUTES (runs were missed: both sources failed), the API gets one attempt and
+ *     no retries, and a failure skips its other calls (mix, regions,
  *     history): one probe per run while it is down, and back to normal as soon as it answers
  *   - fetched_at is floored to the minute; lead_minutes = slot start - fetched_at, floored at 0
  *   - re-runs for the same fetched_at are no-ops (ON CONFLICT DO NOTHING)
@@ -26,6 +27,8 @@ export const REGION = "national";
 export const RECENT_MINUTES = 20;
 export const HISTORY_TOPUP_HOURS = 24;
 export const REGIONAL_RETENTION_DAYS = 3;
+/** Newest national fetch older than this means the last run(s) failed: back off the API. */
+export const BACKOFF_AFTER_MINUTES = 45;
 export const HISTORY_PROVIDER = "neso-history";
 export const PRIMARY_PROVIDER = "neso";
 export const PORTAL_PROVIDER = "neso-portal";
@@ -35,7 +38,9 @@ export const LIVE_PROVIDERS_SQL = `provider IN ('${PRIMARY_PROVIDER}', '${PORTAL
 /** NESO's 14 DNO regions (ids 15-18 in its responses are country aggregates). */
 export const REGION_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 export const regionKey = (id: number | null) => (id === null ? REGION : `region:${id}`);
-// Time budget (the route's maxDuration is 60 s). National must fit even when NESO is slow:
+// Time budget (the route's maxDuration is 60 s; cron-job.org calls with ?wait=1 and gives up at
+// 30 s, and a timeout counts towards its auto-disable). While the API is backing off, a run
+// is at most 8 s (1 attempt) + 10 s (portal) for the part that must finish. National must fit even when NESO is slow:
 // 3 attempts x 8 s + backoff ~ 25.5 s worst case. Secondary fetches run in parallel after it:
 // 2 attempts x 8 s ~ 16.5 s. Guard, inserts and pruning are well under a second each when warm.
 const TIMEOUT_MS = 8_000;
@@ -203,13 +208,19 @@ async function recentFetch(sql: Sql, fetchedAt: Date): Promise<string | null> {
   return rows[0]?.last ?? null;
 }
 
-/** Which source the newest national live fetch came from, or null with none logged. */
-async function lastSource(sql: Sql): Promise<LiveProvider | null> {
+/**
+ * Should the API get only one attempt this run? Yes if the newest national live fetch came from
+ * the portal, or is older than BACKOFF_AFTER_MINUTES (or there is none): runs were missed, so
+ * the API was failing. Without the age rule a total outage (nothing written) never backs off.
+ */
+async function shouldBackOff(sql: Sql, fetchedAt: Date): Promise<boolean> {
   const rows = (await sql.query(
-    `SELECT provider FROM forecast_log WHERE ${LIVE_PROVIDERS_SQL} AND region = $1 ORDER BY fetched_at DESC LIMIT 1`,
-    [REGION],
-  )) as { provider: LiveProvider }[];
-  return rows[0]?.provider ?? null;
+    `SELECT provider, floor(extract(epoch FROM $2::timestamptz - fetched_at) / 60)::int AS age
+     FROM forecast_log WHERE ${LIVE_PROVIDERS_SQL} AND region = $1 ORDER BY fetched_at DESC LIMIT 1`,
+    [REGION, fetchedAt.toISOString()],
+  )) as { provider: LiveProvider; age: number | string }[];
+  const last = rows[0];
+  return !last || last.provider === PORTAL_PROVIDER || Number(last.age) >= BACKOFF_AFTER_MINUTES;
 }
 
 async function insertForecastRows(sql: Sql, rows: { region: string; s: ForecastSlot }[], fetchedAt: Date,
@@ -341,8 +352,8 @@ export async function logForecast(databaseUrl: string, opts: LogOptions = {}): P
     timings,
     onStep,
     async (): Promise<NationalResult> => {
-      // Backoff: the API was down last run, so give it one attempt, no retries.
-      const backoff = (await lastSource(sql)) === PORTAL_PROVIDER;
+      // Backoff: the API was failing recently, so give it one attempt, no retries.
+      const backoff = await shouldBackOff(sql, fetchedAt);
       let primaryError: string;
       try {
         const list = await fetchForecast(fetchedAt, backoff ? 0 : RETRIES);

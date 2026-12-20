@@ -22,8 +22,8 @@ The web app reads the latest logged forecast through GET /api/snapshot.
 Only live data is logged. If both NESO sources are down nothing is written (logging the bundled
 fallback would poison the forecast-error history) and the script exits 0 with a warning: an
 upstream outage is not ours to fix. It exits non-zero only for our faults (code, database, config).
-Backoff: if the newest national fetch came from the portal (the API was down last run), the API
-gets one attempt with no retries, so a long outage costs one probe per run.
+Backoff: if the newest national fetch came from the portal, or is older than BACKOFF_AFTER_MINUTES
+(runs were missed), the API gets one attempt with no retries: one probe per run in an outage.
 """
 from __future__ import annotations
 
@@ -54,6 +54,7 @@ RECENT_MINUTES = 20
 HISTORY_TOPUP_HOURS = 24
 REGIONAL_RETENTION_DAYS = 3
 HISTORY_PROVIDER = "neso-history"
+BACKOFF_AFTER_MINUTES = 45
 PRIMARY_PROVIDER = "neso"
 LIVE_PROVIDERS = (PRIMARY_PROVIDER, PORTAL_PROVIDER)
 
@@ -185,6 +186,26 @@ def recent_fetch(engine: Engine, now: pd.Timestamp, region: str = "national") ->
     return None if last is None else pd.Timestamp(last)
 
 
+def should_back_off(engine: Engine, now: pd.Timestamp, region: str = "national") -> bool:
+    """One API attempt only? Yes if the newest live fetch came from the portal, is older than
+    BACKOFF_AFTER_MINUTES, or doesn't exist: the API was failing."""
+    from sqlalchemy import select
+
+    from api.models import ForecastLog
+
+    with engine.connect() as conn:
+        row = conn.execute(
+            select(ForecastLog.provider, ForecastLog.fetched_at)
+            .where(ForecastLog.provider.in_(LIVE_PROVIDERS), ForecastLog.region == region)
+            .order_by(ForecastLog.fetched_at.desc()).limit(1)
+        ).first()
+    if row is None or row.provider == PORTAL_PROVIDER:
+        return True
+    fetched = pd.Timestamp(row.fetched_at)
+    fetched = fetched.tz_localize("UTC") if fetched.tzinfo is None else fetched  # SQLite drops the zone
+    return now - fetched >= pd.Timedelta(minutes=BACKOFF_AFTER_MINUTES)
+
+
 def last_source(engine: Engine, region: str = "national") -> Optional[str]:
     """Provider of the newest live fetch for `region` ("neso" or "neso-portal"), if any."""
     from sqlalchemy import select
@@ -213,7 +234,7 @@ def run(now: Optional[pd.Timestamp] = None, provider: Optional[NESOProvider] = N
             return {"status": "skipped", "last_fetched_at": str(last)}
 
     provider = provider or NESOProvider()
-    backoff = last_source(engine) == PORTAL_PROVIDER  # the API was down last run
+    backoff = should_back_off(engine, now)  # the API was failing recently
     if backoff and hasattr(provider, "retries"):
         provider.retries = 0
     try:

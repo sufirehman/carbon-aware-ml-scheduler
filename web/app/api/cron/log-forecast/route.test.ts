@@ -31,6 +31,8 @@ interface FakeOptions {
   portal?: "up" | "down" | "empty";
   /** Provider of the newest national live fetch (the backoff check); null for none. */
   lastProvider?: string | null;
+  /** Its age in minutes at the run's fetch time (default 30: the previous run). */
+  lastAge?: number;
 }
 
 const PORTAL_NATIONAL = "0e5fde43-2de7-4fb4-833d-c7bca3b658b0";
@@ -113,9 +115,9 @@ function fakeServices(opts: FakeOptions = {}) {
     const { query, params } = JSON.parse(String(init?.body)) as { query: string; params: unknown[] };
     queries.push({ query, params });
     if (query.includes("max(fetched_at)")) return neon(["last"], [[opts.recent ?? null]]);
-    if (query.startsWith("SELECT provider FROM forecast_log")) {
+    if (query.startsWith("SELECT provider, floor(")) {
       const last = opts.lastProvider === undefined ? "neso" : opts.lastProvider;
-      return neon(["provider"], last ? [[last]] : []);
+      return neon(["provider", "age"], last ? [[last, String(opts.lastAge ?? 30)]] : []);
     }
     if (query.startsWith("INSERT INTO forecast_log")) return neon(["id"], params.map((_, i) => [String(i)]).slice(0, params.length / 9));
     if (query.startsWith("INSERT INTO generation_mix")) return neon(["id"], params.map((_, i) => [String(i)]).slice(0, params.length / 5));
@@ -466,6 +468,19 @@ describe("fallback to the NESO Data Portal", () => {
     expect(apiCalls(calls)).toHaveLength(1);
     expect(logLines().some((l) => /step=national .*source=neso-portal.*backoff: 1 attempt/.test(l))).toBe(true);
   }, 15_000);
+
+  it("backs off during a total outage too: newest fetch older than 45 min, or none", async () => {
+    for (const opts of [{ lastAge: 45 }, { lastAge: 3000 }, { lastProvider: null }]) {
+      vi.unstubAllGlobals();
+      const { calls } = fakeServices({ nesoDown: true, portal: "down", ...opts });
+      const res = await authed();
+      expect(res.status).toBe(200);
+      expect(apiCalls(calls)).toHaveLength(1); // one attempt: the run stays well inside cron-job.org's 30 s
+    }
+    const { calls } = fakeServices({ nesoDown: true, portal: "down", lastAge: 44 });
+    await authed();
+    expect(apiCalls(calls)).toHaveLength(3); // last run was fine: normal retries
+  }, 30_000);
 
   it("goes back to the API as soon as it answers, with all its secondary calls", async () => {
     const { calls } = fakeServices({ lastProvider: "neso-portal" });

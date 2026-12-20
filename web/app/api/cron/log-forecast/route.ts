@@ -14,12 +14,16 @@ import { logForecast, NesoUnavailable, type LogResult } from "@/lib/server/forec
  * Auth: `Authorization: Bearer <CRON_SECRET>`. With CRON_SECRET unset the endpoint refuses
  * every request.
  *
- * By default it answers 202 straight after auth and logs after the response (Next's after(),
- * i.e. Vercel's waitUntil), so a slow NESO or a cold database never times the caller out.
+ * cron-job.org calls it with ?wait=1 (docs/OPERATIONS.md): without it, logging silently stopped
+ * on Vercel (19 Dec 2026, 19:34), and after() completing there is not yet proven. Without
+ * ?wait=1 it answers 202 straight after auth and logs after the response (Next's after(), i.e.
+ * Vercel's waitUntil).
  * Each step's duration and outcome goes to the Vercel logs as a `log-forecast` line; the national
  * step and the final line name the source used (source=neso or source=neso-portal).
  *   ?force=1  log even if a national fetch was logged in the last 20 minutes
- *   ?wait=1   run synchronously and return the result (manual checks; may take tens of seconds)
+ *   ?wait=1   run synchronously and return the result. Must fit cron-job.org's 30 s timeout:
+ *             normally a few seconds; while NESO is failing the API backs off (one attempt),
+ *             so at most ~18 s for the national step
  *
  * 202 accepted | with ?wait=1: 200 logged / 200 skipped / 200 upstream_unavailable (both NESO
  * sources down, nothing written, the next run retries) / 500 internal (our code or the database)
