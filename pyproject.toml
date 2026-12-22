@@ -46,9 +46,8 @@ dev = ["pytest>=7.0", "httpx>=0.27", "ruff>=0.6", "pyyaml>=6.0", "build", "twine
 [project.urls]
 Homepage = "https://github.com/sufirehman/carbon-aware-ml-scheduler"
 Documentation = "https://github.com/sufirehman/carbon-aware-ml-scheduler#readme"
-"Live Demo" = "https://carbon-aware-ml-scheduler-ilmd5zrsv44sc6ub3vhbtu.streamlit.app/"
+"Live App" = "https://carbon-aware-ml-scheduler.vercel.app"
 "Bug Tracker" = "https://github.com/sufirehman/carbon-aware-ml-scheduler/issues"
-"Research Paper" = "https://ieeexplore.ieee.org"
 
 [tool.setuptools.packages.find]
 where = ["."]

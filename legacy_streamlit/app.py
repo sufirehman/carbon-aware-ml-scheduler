@@ -404,8 +404,7 @@ st.markdown("""
 st.markdown(f"""
 <div class="hero-wrap">
     <div class="hero-cite-top">
-        IEEE EEEIC 2026 &nbsp;&middot;&nbsp; Scopus-indexed
-        &nbsp;&middot;&nbsp; Ulster University &amp; Solent University (via QA)
+        IEEE EEEIC 2026 &nbsp;&middot;&nbsp; Sufiyan Ul Rehman
     </div>
     <h1 class="hero-h1">
         The carbon cost of ML training<br>is a matter of timing
@@ -679,12 +678,13 @@ st.markdown("""
 <div class="site-footer">
     <div class="footer-brand">
         <strong>CAML-TC</strong> &middot; Carbon-Aware ML Training Controller &middot;
-        Sufiyan Ul Rehman &middot; Ulster University &amp; Solent University (via QA)
+        Sufiyan Ul Rehman &middot; AI researcher and computing lecturer at universities in London
     </div>
     <div class="footer-links">
         <a href="https://pypi.org/project/caml-tc" target="_blank">PyPI</a>
         <a href="https://github.com/sufirehman/carbon-aware-ml-scheduler" target="_blank">GitHub</a>
-        <a href="https://ieeexplore.ieee.org" target="_blank">IEEE EEEIC 2026</a>
+        <a href="https://carbon-aware-ml-scheduler.vercel.app" target="_blank">Live app</a>
+        <span>IEEE EEEIC 2026</span>
         <span style="color:#1e293b;">MIT License &middot; 2026</span>
     </div>
 </div>
