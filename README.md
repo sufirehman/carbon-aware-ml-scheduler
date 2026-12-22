@@ -1,64 +1,51 @@
-# 🌍 Carbon-Aware ML Training Controller — CAML-TC
+# CAML-TC: run your GPUs on the cheapest power
 
-[![PyPI version](https://badge.fury.io/py/caml-tc.svg)](https://badge.fury.io/py/caml-tc)
-![PyPI version](https://img.shields.io/pypi/v/caml-tc)
+[![PyPI](https://img.shields.io/pypi/v/caml-tc)](https://pypi.org/project/caml-tc)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.9+-blue?logo=python)](https://pypi.org/project/caml-tc)
-[![Streamlit](https://img.shields.io/badge/Live%20App-Streamlit-red?logo=streamlit)](https://carbon-aware-ml-scheduler-ilmd5zrsv44sc6ub3vhbtu.streamlit.app/)
-[![IEEE EEEIC 2026](https://img.shields.io/badge/IEEE%20EEEIC-2026%20%7C%20Q1-blue)](https://ieeexplore.ieee.org)
-[![Green AI](https://img.shields.io/badge/AI-Carbon%20Aware-success)](https://github.com/sufirehman/carbon-aware-ml-scheduler)
-[![Status](https://img.shields.io/badge/Status-Active%20Research-brightgreen)](https://github.com/sufirehman/carbon-aware-ml-scheduler)
+[![Live app](https://img.shields.io/badge/Live%20app-carbon--aware--ml--scheduler.vercel.app-15803d)](https://carbon-aware-ml-scheduler.vercel.app)
+![IEEE EEEIC 2026](https://img.shields.io/badge/IEEE%20EEEIC-2026-blue)
 
----
+CAML-TC cuts the electricity bill of people who run their own GPUs on a UK time-of-use tariff
+such as Octopus Agile. It measures what a job really costs, then shifts, pauses and power-limits
+work into the cheapest hours before your deadline. Cost first; carbon saved is shown too.
 
-## ⚡ Executive Summary
+It is for home AI rigs, small teams with their own GPU servers, and GPU marketplace hosts. It is
+not for cloud GPUs (the hourly price is flat) or fixed-rate tariffs, where there is nothing to
+shift. On those it can only measure.
 
-A **reinforcement learning–driven carbon-aware scheduling system** that dynamically optimises machine learning workloads using real-time and forecasted UK electricity grid carbon intensity.
+- **[Live app](https://carbon-aware-ml-scheduler.vercel.app)**
+- **[GPU cost calculator](https://carbon-aware-ml-scheduler.vercel.app/calculator):** price a job
+  against live Agile half-hourly prices, starting now vs the cheapest window before your deadline.
+- **[Join the beta](https://carbon-aware-ml-scheduler.vercel.app/beta)** for the on-machine agent.
 
-> 📄 **Peer-reviewed research** — Accepted at **IEEE EEEIC 2026** (Q1, Scopus-indexed, Web of Science)  
-> 🔗 **[Try the live app](https://carbon-aware-ml-scheduler-ilmd5zrsv44sc6ub3vhbtu.streamlit.app/)** — uses live UK National Grid data, no login required  
-> 📦 **`pip install caml-tc`** — use as a Python library in your own ML pipeline
+Savings are always measured against running the job now, never against the worst window.
 
-The system integrates:
+## What's live today
 
-- 🔮 **Carbon forecasting** with uncertainty-aware confidence weighting
-- 🧠 **Heuristic optimisation** with multi-window holistic scoring
-- 🤖 **Risk-aware reinforcement learning** — a Q-learning agent (8,000 episodes) that searches the day's forecast curve; it is a research strategy, not a model trained on unseen days
+| Page | What it does |
+|---|---|
+| [Calculator](https://carbon-aware-ml-scheduler.vercel.app/calculator) | GPU job cost on Octopus Agile (14 regions): start now vs cheapest window, 30-day price history, power-limit what-if |
+| [Grid](https://carbon-aware-ml-scheduler.vercel.app/grid) | 48h carbon forecast for GB, its 14 regions or a postcode, plus generation mix, clean-hours heatmap and prices |
+| [Plan a job](https://carbon-aware-ml-scheduler.vercel.app/plan) | Run now vs best window vs a split plan that pauses and resumes before the deadline |
+| [Beta](https://carbon-aware-ml-scheduler.vercel.app/beta) | Waitlist for the agent |
 
-to shift compute workloads into low-emission periods: **28–34% less CO₂ than running immediately** in the paper's experiments on real UK grid data, without changing a single line of model code. Savings are always measured against running now; the live app computes them from the current forecast.
+The carbon signal is **average** carbon intensity from NESO, not marginal intensity.
 
----
+## What CAML-TC adds
 
-## 💡 Problem Statement
+Carbon-aware scheduling isn't new. The Green Software Foundation's
+[Carbon Aware SDK](https://github.com/Green-Software-Foundation/carbon-aware-sdk) is an open
+API over several carbon data providers. CAML-TC is narrower and adds:
 
-The UK electricity grid fluctuates between **50 and 260 gCO₂/kWh** within a single day. The same ML training job at 3am versus 7pm evening peak can produce **3–5× different carbon emissions**.
+- **UK regional forecasts:** NESO's 48h forecast for the 14 DNO regions or an outward postcode,
+  with an uncertainty band estimated from NESO's past forecast error.
+- **Real prices:** Octopus Agile half-hourly rates per region, so plans are priced in £, not
+  just CO₂.
+- **Split plans:** an interruptible job can run in several chunks that pause and resume (with a
+  resume overhead), always finishing before its deadline.
 
-Modern machine learning workloads are executed without any environmental awareness. This results in:
-
-- ❌ Unnecessary CO₂ emissions from poorly timed execution
-- ❌ No integration between carbon intelligence and scheduling decisions
-- ❌ Lack of sustainability in ML pipelines despite available grid data
-- ❌ Existing solutions (Google, Meta, Microsoft) are proprietary and inaccessible
-
-**Google has done this internally since 2020. Microsoft released a partial SDK. Nobody built an open, deployable version for individual researchers and engineers. Until now.**
-
----
-
-## 📊 Validated Results
-
-Offline experiments from the paper on real UK National Grid data, measured with **CodeCarbon** against running immediately. The signal is NESO average (not marginal) intensity. These figures will be replaced by multi-month backtests on unseen days.
-
-| Strategy | Carbon Reduction | Conditions |
-|---|---|---|
-| Baseline (immediate execution) | 0% | — |
-| Heuristic Scheduler | ~28% | Realistic UK grid |
-| **RL Scheduler (CAML-TC)** | **28–34%** | Realistic UK grid |
-
-> RL outperforms heuristics under **high grid variability** — the conditions where static rules fail and adaptive learning matters most.
-
----
-
-## 🚀 Install & Quickstart
+## Python library
 
 ```bash
 pip install caml-tc
@@ -67,18 +54,12 @@ pip install caml-tc
 ```python
 from camltc import CarbonScheduler
 
-scheduler = CarbonScheduler(duration_minutes=90, urgency="low")
-result = scheduler.recommend()
-
-print(result.best_window)        # "03:00 — 04:30 UTC"
-print(result.carbon_saving_pct)  # 31.4
-print(result.strategy)           # "rl" or "heuristic"
-print(result)                    # full formatted summary
+result = CarbonScheduler(duration_minutes=90, urgency="low").recommend()
+print(result.best_window)        # e.g. "03:00 — 04:30 UTC"
+print(result.carbon_saving_pct)  # vs running now
 ```
 
-### Plan a job (run now vs best window vs split plan)
-
-`plan_job` is on `main` and in the next release; until then install from GitHub:
+`plan_job` (split plans, £ and CO₂) is on `main` and not yet released to PyPI:
 
 ```bash
 pip install "caml-tc @ git+https://github.com/sufirehman/carbon-aware-ml-scheduler"
@@ -89,185 +70,98 @@ from datetime import datetime, timedelta, timezone
 import camltc
 
 due = datetime.now(timezone.utc) + timedelta(hours=36)
-plan = camltc.plan_job(compute_hours=14, gpu="a100", gpu_count=4,
-                       interruptible=True, deadline=due, region_id=12)  # 12 = South England
+plan = camltc.plan_job(compute_hours=14, gpu="a100", gpu_count=4, interruptible=True,
+                       deadline=due, region_id=12, objective="cost")  # 12 = South England
 
 best = plan["options"][plan["recommended"]]
 print(best["segments"])            # when to run and when to pause (never past the deadline)
-print(best["savings_vs_run_now"])  # kgCO2e and £, always against starting now
+print(best["savings_vs_run_now"])  # £ and kgCO2e, always against starting now
 ```
 
-Energy is estimated: GPU rated power plus host overhead (CPU, RAM, cooling) of `host_watts` per
-machine, default 150 W with up to `gpus_per_machine=8` GPUs each (`host_watts=0` leaves it out).
-Carbon is NESO average intensity (not marginal);
-cost uses Octopus Agile half-hourly prices where published.
+Energy is estimated from GPU rated power plus host overhead (`host_watts`, default 150 W per
+machine). Cost uses Agile prices where published. Measured GPU power comes with the agent.
 
-### Urgency levels
-
-```python
-# Low — aggressive carbon optimisation, longer delay allowed
-CarbonScheduler(duration_minutes=120, urgency="low").recommend()
-
-# Medium — balanced (default)
-CarbonScheduler(duration_minutes=60, urgency="medium").recommend()
-
-# High — run as soon as a clean-enough window appears
-CarbonScheduler(duration_minutes=30, urgency="high").recommend()
-```
-
----
-
-## 🧠 Key Innovations
-
-- 🌱 Carbon intensity used as a **first-class scheduling signal** — not an afterthought
-- 🤖 **Hybrid scheduling architecture** — heuristic for stable grids, RL for volatile ones
-- ⚖️ **Multi-objective RL reward design** — jointly optimises carbon intensity, forecast uncertainty, delay penalty, and deadline constraints
-- 📉 **Exponential forecast confidence decay** — `wₜ = exp(−λ·Δt)` — prevents over-commitment to unreliable long-horizon predictions
-- 🎲 **Stochastic noise injection** — forces RL agent to learn policies robust to real grid variability, not just noise-free signals
-- 📡 **End-to-end closed-loop pipeline** — from raw National Grid API to scheduling decision in one system
-- 🧪 **CodeCarbon-integrated emissions measurement** — validated, reproducible results
-
----
-
-## ⚙️ System Architecture
+## How it works
 
 ```
-┌──────────────────────────────────────┐
-│   UK National Grid Carbon API        │
-│   Real-time + 48h Forecast           │
-└──────────────────┬───────────────────┘
-                   ↓
-┌──────────────────────────────────────┐
-│   Carbon Intelligence Layer          │
-│   Confidence decay · Volatility      │
-│   Peak/low detection · Uncertainty   │
-└──────────────────┬───────────────────┘
-                   ↓
-┌──────────────────────────────────────┐
-│   Scheduling Engine                  │
-│   ├─ Heuristic Optimizer             │
-│   │    Window scoring · Delay penalty│
-│   └─ RL Policy Agent (Q-Learning MDP)│
-│        State: (μ, σ, delay)          │
-│        Reward: carbon+uncertainty    │
-│               +delay+deadline        │
-└──────────────────┬───────────────────┘
-                   ↓
-┌──────────────────────────────────────┐
-│   ML Workload Simulator              │
-│   Synthetic training load            │
-│   CodeCarbon emissions tracking      │
-└──────────────────┬───────────────────┘
-                   ↓
-┌──────────────────────────────────────┐
-│   Analytics Dashboard (Streamlit)    │
-│   Forecast Explorer · Simulation Lab │
-│   Strategy Comparison · KPI View     │
-└──────────────────────────────────────┘
+NESO Carbon Intensity API ──┐ (fallback: NESO Data Portal)
+Octopus Agile prices ───────┤
+                            ↓
+  cron-job.org, every 30 min ──→ POST /api/cron/log-forecast?wait=1   (Next.js on Vercel)
+  GitHub Actions logger (backup)       │
+                                       ↓
+                               Neon Postgres: forecast_log, generation_mix, hardware, waitlist
+                                       │
+              ┌────────────────────────┴───────────────────────┐
+              ↓                                                ↓
+  Next.js web app (Vercel)                         FastAPI service (Render)
+  calculator, grid, beta, /api/health/forecast    /grid, /prices, /hardware, POST /plan
+                                                   (planner used by "Plan a job")
 ```
 
----
+- **Data:** NESO Carbon Intensity API for carbon. When it fails, the NESO Data Portal. If both
+  fail, nothing is written and the next run retries. Octopus Agile for prices. The calculator
+  and landing page use only Octopus and the hardware table, never NESO.
+- **Scheduling:** cron-job.org calls `/api/cron/log-forecast?wait=1` every 30 minutes. The
+  GitHub Actions "Forecast logger" is the backup and skips if the primary logged in the last 20
+  minutes.
+- **Monitoring:** `GET /api/health/forecast` returns 200 while there is a fresh forecast (`ok`
+  under 75 minutes old, `degraded` up to 24 hours, usually during a NESO outage). It returns 503
+  only after 24 hours without one, or when the database can't be queried. What runs where, what
+  alerts mean and the manual tasks: [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
-## ✨ Key Features
+## Tech stack
 
-- 📡 Real-time UK carbon intensity integration via National Grid API
-- 🔮 48-hour average carbon intensity forecast (NESO), national, 14 regions or postcode
-- 🧠 Heuristic + RL scheduling engine — automatically selects best strategy
-- 🤖 Risk-aware Q-learning agent (research strategy; searches the current forecast)
-- 🧪 ML workload simulation with CodeCarbon emissions tracking
-- 📊 Interactive multi-page Streamlit dashboard
-- 📈 Carbon peak/low detection and optimal window identification
-- ⚙️ Multi-strategy emissions comparison (baseline vs heuristic vs RL)
-- 📦 pip-installable Python library for direct pipeline integration
+Next.js (TypeScript, Tailwind, shadcn/ui, ECharts) on Vercel · FastAPI + SQLAlchemy + Alembic on
+Render · Neon Postgres · Python 3.9+ package (pandas, NumPy) · NESO Carbon Intensity API and NESO
+Data Portal · Octopus Agile API.
 
----
-
-## 🗂️ Repository layout
+## Repository layout
 
 ```text
-camltc/            pip package: NESO (national, 14 regions, postcode) + Octopus Agile providers,
-                   grid analytics (best times, heatmap, error band), planner (DP split plans), hardware library
-api/               FastAPI service + SQLAlchemy models and Alembic migrations:
-                   /health, /grid, /grid/best-times, /grid/heatmap, /prices, /hardware, POST /plan
-web/               Next.js app (TypeScript, Tailwind, shadcn/ui, ECharts): landing, Grid, Plan a job
-jobs/              scheduled scripts: forecast logger (every 30 min, GitHub Actions)
-legacy_streamlit/  the original Streamlit demo, kept live until the web app matches it
+camltc/            pip package: NESO + Octopus providers, grid analytics, planner, hardware library
+api/               FastAPI service, SQLAlchemy models, Alembic migrations
+web/               Next.js app: landing, calculator, beta, grid, plan a job, API routes
+jobs/              forecast logger (backup) and history backfill
+legacy_streamlit/  the original Streamlit research demo
 tests/             pytest for camltc/ and api/
+docs/              product spec (PRODUCT_SPEC_V2.md), operations, design
 ```
 
 Local development:
 
 ```bash
 pip install -e ".[dev,api]"
-cp .env.example .env              # DATABASE_URL = your Neon dev branch
+cp .env.example .env                    # DATABASE_URL = your Neon dev branch
 alembic -c api/alembic.ini upgrade head
-uvicorn api.main:app --reload     # http://localhost:8000/docs
-python -m jobs.forecast_logger    # log one forecast to forecast_log
-python -m jobs.backfill --weeks 8      # one-off: 8 weeks of NESO history (heatmap + uncertainty band)
-                                       # production: Actions -> "Backfill history" -> Run workflow
-cd web && npm install && npm run dev   # needs web/.env.local with DATABASE_URL for /api/snapshot
+uvicorn api.main:app --reload           # http://localhost:8000/docs
+python -m jobs.forecast_logger          # log one forecast
+python -m jobs.backfill --weeks 8       # NESO history for the heatmap and band
+cd web && npm install && npm run dev    # needs web/.env.local with DATABASE_URL
 ```
 
-Deployment: the web app is on Vercel (DATABASE_URL, CRON_SECRET). The Grid page reads Neon
-directly. The planner (Plan a job) calls the FastAPI service on Render (`render.yaml`, DATABASE_URL =
-Neon main), and the web app finds it through `NEXT_PUBLIC_API_URL`. Until that is set, Plan a job
-says the planner is not connected and offers the Python snippet instead.
+Tests: `pytest` and `ruff check .` for Python, and `npm run typecheck && npm test && npm run build`
+in `web/`. Production migrations run only through the manual "Migrate production" workflow.
 
-Monitoring: `GET /api/health/forecast` (public) returns 200 while the newest live national
-forecast is under 75 minutes old and 503 when logging has stopped; it reports only the age.
+## Roadmap
 
----
+From [docs/PRODUCT_SPEC_V2.md](docs/PRODUCT_SPEC_V2.md). Each phase starts when the previous
+one passes its test.
 
-## 🧰 Tech Stack
+| Phase | Build | Done when |
+|---|---|---|
+| V. Validation (now) | Landing page, GPU cost calculator, beta waitlist | 3-week test: sign-ups and people who'd pay |
+| A. Agent: measure | `camltc agent`: real GPU power (NVML), per-machine dashboard, £ and CO₂ per hour, dry-run advice | 5 beta testers see their real costs |
+| B. Agent: act | `camltc run` with deadlines, pause/resume callbacks, price-based power limits, idle detector | Monthly reports show £ saved vs running immediately |
+| C. Paid launch | Accounts, payments, alerts, monthly email report | First paying customers |
 
-- **Python 3.9+**
-- **Streamlit** — interactive dashboard
-- **Plotly** — visualisations
-- **Pandas / NumPy** — data processing
-- **CodeCarbon** — emissions measurement
-- **Custom RL Agent** — Q-learning MDP
-- **UK Carbon Intensity API** — `api.carbonintensity.org.uk`
+## Research
 
----
-
-## 🌍 Environmental Impact
-
-| CO₂ Saved | Real-World Equivalent |
-|---|---|
-| 1 kg | 🌳 ~0.045 trees planted |
-| 10 kg | 🚗 ~40 km of driving avoided |
-| 100 kg | ✈️ One short-haul flight offset |
-
-> **Example:** A team running 10 GPU training jobs per week, each saving 28–34% emissions, saves hundreds of kg of CO₂ annually — with zero infrastructure changes.
-
----
-
-## 🇬🇧 UK Net Zero Relevance
-
-This system is **directly aligned with the UK's Net Zero 2050 commitment**. It uses the National Grid's own free public carbon intensity API — infrastructure the UK government has already built.
-
-Data centres and AI infrastructure are among the fastest-growing electricity consumers in the UK. CAML-TC provides the scheduling intelligence layer that was missing — making carbon-aware ML accessible to any researcher or engineer, not just those inside Google or Microsoft.
-
----
-
-## 🚀 Roadmap
-
-- [ ] PyTorch training callback (`on_epoch_end` auto-scheduling)
-- [ ] HuggingFace Trainer integration
-- [ ] AWS / Azure / GCP cloud scheduler hooks
-- [ ] Transformer-based CI forecasting (replacing LSTM baseline)
-- [ ] Continuous-action RL — DQN, PPO
-- [ ] Multi-region geographic shifting (EU / US grids)
-- [ ] Carbon-aware CI/CD for ML training pipelines
-- [ ] Kubernetes-based orchestration
-
----
-
-## 📄 Research & Citation
-
-**Published at IEEE EEEIC 2026** — International Conference on Environment and Electrical Engineering (Q1, Scopus-indexed, Web of Science)
-
-If you use CAML-TC in your work, please cite:
+CAML-TC grew out of peer-reviewed research on carbon-aware scheduling for machine learning,
+accepted at **IEEE EEEIC 2026**. In the paper's offline experiments on real UK grid data
+(CodeCarbon, NESO average intensity), a heuristic scheduler cut emissions by about 28% and a
+risk-aware Q-learning scheduler by 28–34% against running immediately. The RL agent is a research
+strategy that searches the current forecast. It is not a model trained on unseen days.
 
 ```bibtex
 @inproceedings{rehman2026camltc,
@@ -281,30 +175,11 @@ If you use CAML-TC in your work, please cite:
 }
 ```
 
----
+## Author
 
-## 👨‍💻 Author
+Sufiyan Ul Rehman, AI researcher and computing lecturer at universities in London.
+[Live app](https://carbon-aware-ml-scheduler.vercel.app) · [PyPI](https://pypi.org/project/caml-tc)
 
-**Sufiyan Ul Rehman**  
-AI/ML Researcher · Lecturer, Ulster University & Solent University (via QA Higher Education), London  
-Building intelligent, carbon-aware AI systems for sustainable machine learning infrastructure.
+## License
 
-🔗 [Live App](https://carbon-aware-ml-scheduler-ilmd5zrsv44sc6ub3vhbtu.streamlit.app/) · 
-📦 [PyPI](https://pypi.org/project/caml-tc) · 
-🔬 [IEEE Paper](https://ieeexplore.ieee.org)
-
----
-
-## 📌 Closing Statement
-
-The future of machine learning is not only about **accuracy and performance**,  
-but also about **when and how sustainably computation is executed**.
-
-The carbon cost of AI is real. The fix is simpler than anyone realises.  
-**It is just a matter of timing.**
-
----
-
-## 📜 License
-
-MIT © 2026 Sufiyan Ul Rehman — see [LICENSE](LICENSE)
+MIT © 2026 Sufiyan Ul Rehman. See [LICENSE](LICENSE).
