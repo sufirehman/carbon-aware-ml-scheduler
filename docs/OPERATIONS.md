@@ -38,14 +38,10 @@ POST `https://carbon-aware-ml-scheduler.vercel.app/api/cron/log-forecast?wait=1`
 `Authorization: Bearer <CRON_SECRET>`, every 30 min, default 30 s timeout, notify only when the
 job is disabled. The next run should be 200 with `logged`, `skipped` or `upstream_unavailable`.
 
-Keep `?wait=1`. Without it the route answers 202 and logs after the response (Next `after()`).
-The last time we ran that way (Sat 19 Dec, 19:34) logging silently stopped on Vercel. With
-`?wait=1` the run finishes before the response. While NESO is failing a run takes at most about
-18 s, inside the 30 s timeout.
-
-**Open check, before ever dropping `?wait=1`:** when NESO is back, call the route once without
-`?wait=1` (expect 202). Then in Vercel → Logs, filter `log-forecast` and confirm that call is
-followed by `log-forecast done status=logged`. Until that is proven, `?wait=1` stays.
+`?wait=1` is permanent (decided 22 Dec 2026). The run finishes before the response, so
+cron-job.org's history shows each run's real result, and nothing depends on work continuing after
+the response. Runs normally take a few seconds; with NESO failing, at most about 18 s, inside the
+30 s timeout.
 
 **2. Run database migrations.** Only when a release note or Claude says "migration pending".
 Nothing migrates automatically. GitHub → Actions → **Migrate production** → Run workflow → type
